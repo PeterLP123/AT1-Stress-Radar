@@ -16,19 +16,21 @@ a single model price.
 
 ## Current status
 
-Version `0.3.0` adds the **Extension-Cliff Workbench** on top of the `v0.2`
-stress engine:
+Version `0.4.0` adds the **Contract-to-Capital Radar** on top of the `v0.3`
+Extension-Cliff Workbench and `v0.2` Stress Engine:
 
 | Capability | Status |
 |---|---|
 | Typed instrument terms, defensive YAML validation, and real-instrument provenance gate | Working |
-| Issue-anchored fixed-to-reset coupon schedules and accrued interest (clean vs. dirty) | Working |
-| Multi-call extension ladders (`0..N`), seasoned post-first-call valuation, and settlement offsets | Working |
-| Call economics (break-even reset benchmark, refinancing-spread threshold) & Greeks (`DV01`, `CS01`, `Reset-DV01`, `YTC`) | Working |
-| 2D rate/spread/reset sensitivity surfaces and versioned `ResultEnvelope` JSON export | Working |
+| Entity identity model (LEI, parent LEI, prudential scope, trigger & resolution entity) | Working |
+| Immutable SHA-256 `SnapshotStore` and official-format EBA Pillar 3 / ECB P2R / EBA stress-path CSV adapters | Working |
+| CRD V CET1 MDA stack (including AT1/T2 P1+P2R shortfall spillover, non-binding P2G, missing-input & scope-mismatch blocking) | Working |
+| Deterministic coupon-cancellation, temporary/permanent write-down, and equity-conversion states | Working |
+| Counterfactual capital stress-path replay with management-action non-double-counting guard | Working |
+| Multi-call extension ladders (`0..N`), seasoned valuation, clean/dirty accrued interest, call economics, Greeks, & 2D surfaces | Working |
 | Named stress scenarios with order-independent factor attribution, interaction, and JSON/CSV replay | Working |
-| CLI (`validate`, `list-instruments`, `list-scenarios`, `price`, `stress`, `ladder`) and Streamlit workbench | Working |
-| Hand-verified EU issuer pilot, issuer capital data (MDA/triggers), loss absorption, portfolios, and live data | Not implemented |
+| CLI (`validate`, `list-instruments`, `list-scenarios`, `price`, `stress`, `ladder`, `capital`, `replay`) & 5-tab Streamlit UI | Working |
+| Portfolio aggregation, lifecycle revision alerts, hand-verified real EU pilot corpus, and live feeds | Not implemented |
 
 The intended destination is an evidence-linked **extension and capital-action
 risk radar**, not another opaque bond-price calculator. See the
@@ -47,6 +49,29 @@ uv run at1radar list-instruments
 uv run at1radar list-scenarios
 ```
 
+Inspect an instrument's entity-reconciled CRD V MDA stack (including AT1/T2
+shortfall spillover) and contractual trigger distance:
+
+```bash
+uv run at1radar capital \
+  --instrument synthetic-beta \
+  --export-json /tmp/beta_capital_ladder.json
+```
+
+Replay a counterfactual bank capital stress path into deterministic MDA
+coupon-cancellation or contractual loss-absorption states:
+
+```bash
+uv run at1radar replay \
+  --instrument synthetic-alpha \
+  --path synthetic_adverse_mda \
+  --valuation-date 2025-06-30 \
+  --risk-free-rate 0.03 \
+  --credit-spread 0.05 \
+  --reset-rate 0.03 \
+  --export-json /tmp/alpha_replay.json
+```
+
 Build a multi-call extension ladder (including clean/dirty prices, call
 economics, Greeks, and optional seasoned dates or `T+n` settlement):
 
@@ -58,22 +83,7 @@ uv run at1radar ladder \
   --credit-spread 0.05 \
   --reset-rate 0.03 \
   --horizons 5 \
-  --settlement-days 2 \
-  --export-json /tmp/alpha_ladder_envelope.json
-```
-
-Run a named stress scenario with factor attribution and export a reproducible
-JSON evidence pack:
-
-```bash
-uv run at1radar stress \
-  --instrument synthetic-alpha \
-  --scenario forced_extension \
-  --valuation-date 2025-06-30 \
-  --risk-free-rate 0.03 \
-  --credit-spread 0.05 \
-  --reset-rate 0.03 \
-  --export-json /tmp/forced_extension_evidence.json
+  --settlement-days 2
 ```
 
 Launch the local interface:
@@ -82,10 +92,11 @@ Launch the local interface:
 uv run streamlit run app/streamlit_app.py
 ```
 
-The app provides four tabs: **Extension Cliff & Surfaces** (call-horizon chart,
-call economics, Greeks table, 2D sensitivity heatmap, seasoned-date support,
-and `ResultEnvelope` JSON download), **Stress & Attribution** (waterfall chart
-and JSON/CSV evidence packs), **Called vs Extended**, and **Contractual Terms**.
+The app provides five tabs: **Contract-to-Capital Radar** (entity reconciliation,
+CRD V MDA stack chart, AT1/T2 shortfall spillover, always-visible coupon
+discretion notice, and counterfactual stress-path replay), **Extension Cliff &
+Surfaces**, **Stress & Attribution**, **Called vs Extended**, and **Contractual
+Terms**.
 
 ## Use as a Python package
 
@@ -93,96 +104,82 @@ and JSON/CSV evidence packs), **Called vs Extended**, and **Contractual Terms**.
 from datetime import date
 from pathlib import Path
 
+from at1radar.capital.path_replay import replay_capital_stress_path
+from at1radar.data.capital_loader import load_capital_stress_paths, load_issuer_states
 from at1radar.data.instrument_loader import load_instrument
-from at1radar.pricing.extension_cliff import build_extension_ladder
 from at1radar.pricing.state_pricing import MarketAssumptions
 
-instrument = load_instrument(
-    Path("data/instruments/synthetic_bank_alpha_at1.yaml")
-)
+instrument = load_instrument(Path("data/instruments/synthetic_bank_alpha_at1.yaml"))
+issuer_state = {s.identity.issuer_id: s for s in load_issuer_states()}[instrument.issuer_id]
+stress_path = {p.scenario_name: p for p in load_capital_stress_paths()}["synthetic_adverse_mda"]
 market = MarketAssumptions(
     valuation_date=date(2025, 6, 30),
     risk_free_rate=0.03,
     credit_spread=0.05,
     assumed_reset_benchmark_rate=0.03,
 )
-ladder = build_extension_ladder(
-    instrument=instrument,
-    market=market,
-    num_horizons=5,
-    settlement_days=2,
-)
-
-for h in ladder.horizons:
-    print(f"H{h.horizon} ({h.call_date}): clean {h.clean_price_pct:.3f}%, dirty {h.dirty_price_pct:.3f}%")
-if ladder.call_economics is not None:
-    print(f"Break-even reset benchmark: {ladder.call_economics.break_even_reset_benchmark_rate:.3%}")
-    print(f"Refinancing spread threshold: {ladder.call_economics.refinancing_spread_threshold_bps:.1f} bps")
+replay = replay_capital_stress_path(instrument, issuer_state, stress_path, market)
+print("Triggered event:", replay.triggered_event)
+if replay.loss_absorption_valuation is not None:
+    print(f"Price loss: {replay.loss_absorption_valuation.price_loss_pts:+.3f} pts")
 ```
 
 ## Model boundary
 
 The engine generates contractual cash flows, computes accrued interest for
-clean vs. dirty valuation at `valuation_date + settlement_days`, and discounts
-using either a single flat annual rate (`r`) or split risk-free rate plus
-credit spread (`r_f + s`). Post-reset coupons use a constant assumed benchmark
-plus the contractual reset margin. It supports `ACT_365`, an approximate
-`ACT_ACT`, and US `THIRTY_360` accrual across both pre-first-call and seasoned
-post-first-call valuation dates.
-
-Scenario attribution evaluates each modelled factor (`risk_free_rate`,
-`credit_spread`, `reset_rate`, `call_state`) standalone from the base state and
-reports cross-factor convexity/duration amplification as an explicit
-`interaction` term. Scenario equity and CET1 shocks are preserved as
-informational context only until an as-of-dated issuer capital state exists.
+clean vs. dirty valuation at `valuation_date + settlement_days`, discounts with
+flat (`r`) or split (`r_f + s`) rates, evaluates call horizons `0..N-1`
+(including seasoned dates), computes entity-reconciled EU CRD V MDA stacks
+(blocking on missing inputs or scope mismatches), and replays counterfactual
+capital paths into deterministic coupon-cancellation, temporary/permanent
+write-down, or equity-conversion states.
 
 It does **not** currently model:
 
 - term structures of risk-free rates or forward reset curves;
-- call probabilities;
-- coupon cancellation, maximum distributable amount (MDA) restrictions, CET1
-  trigger events, write-down, or equity conversion;
+- call, coupon-cancellation, or trigger probabilities;
+- legal recovery estimates or non-public resolution plans;
 - business-day adjustment or holiday calendars;
-- real issuer fundamentals, market prices, persistence, or authentication.
+- portfolio aggregation, live data feeds, persistence, or authentication.
 
-The outputs are simplified state values for relative sensitivity analysis,
-not fair values. The [methodology](docs/methodology.md) records the equations,
-conventions, and consequences of each simplification.
+The outputs are simplified deterministic illustrations, not fair values,
+legal opinions, or supervisory forecasts. See [methodology](docs/methodology.md).
 
 ## Data conventions
 
-- Rates are decimals: `0.08` means 8%.
-- Basis-point fields use quoted bps: `450` means 450 bps, converted with
-  `bps / 10_000`.
+- Rates and capital ratios are decimals: `0.08` means 8%, `0.142` means 14.2% CET1.
+- Basis-point fields use quoted bps: `450` means 450 bps (`bps / 10_000`).
 - Dates use ISO `YYYY-MM-DD`.
-- Every bundled instrument sets `is_synthetic: true`. Any non-synthetic (`is_synthetic: false`)
-  instrument must provide an `isin`, `terms_source_url`, `terms_source_sha256`,
-  and `trigger_basis` to pass validation.
+- Every bundled instrument and capital fixture sets `is_synthetic: true`. Any
+  non-synthetic (`is_synthetic: false`) instrument must provide an `isin`,
+  `terms_source_url`, `terms_source_sha256`, and `trigger_basis`.
 
-See the [data dictionary](docs/data_dictionary.md) before adding an instrument
-or scenario. Validate changes with `uv run at1radar validate`.
+See the [data dictionary](docs/data_dictionary.md) before adding fixtures.
+Validate changes with `uv run at1radar validate`.
 
 ## Repository map
 
 ```text
-app/streamlit_app.py        local UI (extension cliff, heatmaps, stress waterfall, terms)
+app/streamlit_app.py        local UI (capital radar, extension cliff, heatmaps, stress waterfall)
+data/capital/               synthetic issuer capital states & counterfactual stress paths
 data/instruments/           synthetic instrument YAML
 data/scenarios/             named stress scenario definitions
 docs/                       architecture, methodology, data reference, roadmap
-src/at1radar/domain/        validated instruments (with provenance gate) and scenarios
-src/at1radar/data/          defensive YAML loaders
+src/at1radar/domain/        validated instruments, scenarios, entity identity, and capital models
+src/at1radar/data/          YAML loaders, immutable SnapshotStore, and EBA/ECB CSV adapters
 src/at1radar/cashflows/     coupon schedule generation and accrued interest
-src/at1radar/pricing/       state pricing, extension-cliff ladders, call economics, Greeks, surfaces
+src/at1radar/pricing/       state pricing, extension cliff, Greeks, surfaces, and loss absorption
+src/at1radar/capital/       CRD V MDA stack, entity reconciliation, and stress-path replay
 src/at1radar/stress/        scenario stress engine, attribution, and evidence export
 src/at1radar/envelope.py    versioned ResultEnvelope for auditable exports
-src/at1radar/cli.py         validate, list-instruments, list-scenarios, price, stress, ladder
-tests/                      unit, golden reference, stress, extension-cliff, CLI, and AppTest suites
+src/at1radar/cli.py         validate, list-*, price, stress, ladder, capital, replay
+tests/                      unit, golden reference, capital radar, stress, CLI, and AppTest suites
 ```
 
 ## Documentation
 
 - [Architecture](docs/architecture.md): current package boundaries and data flow.
-- [Methodology](docs/methodology.md): pricing, extension-cliff, Greeks, and attribution equations.
+- [Methodology](docs/methodology.md): pricing, MDA stack, loss absorption, and attribution equations.
 - [Data dictionary](docs/data_dictionary.md): input fields and output records.
 - [Roadmap](docs/roadmap.md): differentiated product direction and delivery gates.
 

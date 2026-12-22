@@ -18,8 +18,23 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from at1radar.capital.mda import (
+    CapitalLadderResult,
+    MdaStatus,
+    evaluate_capital_ladder,
+)
+from at1radar.capital.path_replay import (
+    CapitalPathReplayResult,
+    replay_capital_stress_path,
+)
+from at1radar.data.capital_loader import (
+    CapitalLoadError,
+    load_capital_stress_paths,
+    load_issuer_states,
+)
 from at1radar.data.instrument_loader import InstrumentLoadError, load_instruments
 from at1radar.data.scenario_loader import ScenarioLoadError, load_scenarios
+from at1radar.domain.capital import CapitalStressPath, IssuerState
 from at1radar.domain.instruments import AT1Instrument
 from at1radar.domain.scenarios import CallState
 from at1radar.pricing.extension_cliff import (
@@ -45,6 +60,8 @@ from at1radar.stress.export import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTRUMENTS_DIR = REPO_ROOT / "data" / "instruments"
 SCENARIOS_FILE = REPO_ROOT / "data" / "scenarios" / "basic_scenarios.yaml"
+ISSUERS_FILE = REPO_ROOT / "data" / "capital" / "synthetic_issuers.yaml"
+STRESS_PATHS_FILE = REPO_ROOT / "data" / "capital" / "synthetic_stress_paths.yaml"
 DEFAULT_VALUATION_DATE = date(2026, 6, 30)
 
 _TERMS_ROWS: list[tuple[str, str]] = [
@@ -569,15 +586,281 @@ def _render_stress_tab(
         st.dataframe(chosen.cashflows, hide_index=True, width="stretch")
 
 
+def _mda_stack_vega_spec(ladder: CapitalLadderResult) -> dict[str, Any]:
+    """Vega-Lite horizontal comparison of reported CET1 vs binding MDA stack and trigger."""
+    stack = ladder.mda_stack
+    assert stack is not None
+    rows: list[dict[str, Any]] = [
+        {
+            "bar": "Reported CET1",
+            "component": "Reported CET1",
+            "order": 0,
+            "pct": round(stack.reported_cet1_ratio * 100.0, 3),
+        },
+        {
+            "bar": "Contractual Trigger",
+            "component": "CET1 Trigger",
+            "order": 1,
+            "pct": round(ladder.contractual_cet1_trigger * 100.0, 3),
+        },
+    ]
+    if stack.status is MdaStatus.AVAILABLE:
+        assert stack.p2r_cet1 is not None
+        assert stack.total_shortfall_to_cet1 is not None
+        assert stack.combined_buffer_requirement is not None
+        rows.extend(
+            [
+                {
+                    "bar": "Binding MDA Stack",
+                    "component": "Pillar 1 CET1",
+                    "order": 2,
+                    "pct": round(stack.pillar1_cet1 * 100.0, 3),
+                },
+                {
+                    "bar": "Binding MDA Stack",
+                    "component": "P2R CET1",
+                    "order": 3,
+                    "pct": round(stack.p2r_cet1 * 100.0, 3),
+                },
+                {
+                    "bar": "Binding MDA Stack",
+                    "component": "AT1/T2 Shortfall",
+                    "order": 4,
+                    "pct": round(stack.total_shortfall_to_cet1 * 100.0, 3),
+                },
+                {
+                    "bar": "Binding MDA Stack",
+                    "component": "CBR Buffers",
+                    "order": 5,
+                    "pct": round(stack.combined_buffer_requirement * 100.0, 3),
+                },
+            ]
+        )
+
+    return {
+        "data": {"values": rows},
+        "mark": {"type": "bar", "cornerRadiusEnd": 3},
+        "encoding": {
+            "y": {
+                "field": "bar",
+                "type": "nominal",
+                "sort": ["Reported CET1", "Binding MDA Stack", "Contractual Trigger"],
+                "axis": {"title": None},
+            },
+            "x": {
+                "field": "pct",
+                "type": "quantitative",
+                "axis": {"title": "Ratio (% of RWA)"},
+            },
+            "color": {
+                "field": "component",
+                "type": "nominal",
+                "legend": {"title": "Layer"},
+            },
+            "order": {"field": "order", "type": "quantitative"},
+            "tooltip": [
+                {"field": "bar", "type": "nominal", "title": "Stack"},
+                {"field": "component", "type": "nominal", "title": "Component"},
+                {"field": "pct", "type": "quantitative", "title": "% RWA", "format": ".2f"},
+            ],
+        },
+        "height": 220,
+    }
+
+
+def _capital_path_vega_spec(replay: CapitalPathReplayResult) -> dict[str, Any]:
+    """Vega-Lite trajectory chart of counterfactual CET1 vs MDA and contractual trigger."""
+    rows: list[dict[str, Any]] = []
+    for pt in replay.trajectory:
+        date_str = pt.reference_date.isoformat()
+        rows.append(
+            {
+                "date": date_str,
+                "series": "Counterfactual CET1 (%)",
+                "pct": round(pt.cet1_ratio * 100.0, 3),
+            }
+        )
+        if pt.mda_trigger_cet1 is not None:
+            rows.append(
+                {
+                    "date": date_str,
+                    "series": "Binding MDA Trigger (%)",
+                    "pct": round(pt.mda_trigger_cet1 * 100.0, 3),
+                }
+            )
+        rows.append(
+            {
+                "date": date_str,
+                "series": "Contractual Trigger (%)",
+                "pct": round(pt.contractual_cet1_trigger * 100.0, 3),
+            }
+        )
+    return {
+        "data": {"values": rows},
+        "mark": {"type": "line", "point": {"size": 70}, "strokeWidth": 2.5},
+        "encoding": {
+            "x": {"field": "date", "type": "ordinal", "axis": {"title": "Reference date"}},
+            "y": {"field": "pct", "type": "quantitative", "axis": {"title": "Ratio (% of RWA)"}},
+            "color": {
+                "field": "series",
+                "type": "nominal",
+                "scale": {
+                    "domain": [
+                        "Counterfactual CET1 (%)",
+                        "Binding MDA Trigger (%)",
+                        "Contractual Trigger (%)",
+                    ],
+                    "range": ["#1d4ed8", "#d97706", "#b91c1c"],
+                },
+                "legend": {"title": "Series"},
+            },
+            "tooltip": [
+                {"field": "date", "type": "nominal", "title": "Date"},
+                {"field": "series", "type": "nominal", "title": "Series"},
+                {"field": "pct", "type": "quantitative", "title": "% RWA", "format": ".2f"},
+            ],
+        },
+        "height": 280,
+    }
+
+
+def _render_capital_radar_tab(
+    instrument: AT1Instrument,
+    market: MarketAssumptions,
+    issuer_states: list[IssuerState],
+    stress_paths: list[CapitalStressPath],
+    settlement_days: int,
+) -> None:
+    st.subheader("Contract-to-Capital Radar")
+    matching_states = [s for s in issuer_states if s.identity.issuer_id == instrument.issuer_id]
+    if not matching_states:
+        st.warning(
+            f"No issuer capital state loaded for issuer_id='{instrument.issuer_id}'. "
+            "Missing capital data stays missing."
+        )
+        return
+
+    issuer_state = matching_states[0]
+    cap_ladder = evaluate_capital_ladder(instrument, issuer_state)
+
+    st.caption(
+        f"Issuer: {issuer_state.identity.issuer_name} | LEI: `{issuer_state.identity.issuer_lei}` "
+        f"| Scope: `{issuer_state.identity.prudential_scope.value}` | "
+        f"As-of: {issuer_state.as_of_date} | Synthetic: {issuer_state.provenance.is_synthetic}"
+    )
+
+    if not cap_ladder.is_reconciled:
+        st.error(
+            f"Comparison blocked ({cap_ladder.reconciliation_status.value}): "
+            + " ".join(cap_ladder.reconciliation_notes)
+        )
+        st.info(cap_ladder.coupon_discretion_notice)
+        return
+
+    assert cap_ladder.mda_stack is not None
+    stack = cap_ladder.mda_stack
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Reported CET1", f"{stack.reported_cet1_ratio:.2%}")
+    if stack.status is MdaStatus.AVAILABLE and stack.mda_trigger_cet1 is not None:
+        assert stack.mda_headroom_bps is not None
+        assert stack.total_shortfall_to_cet1 is not None
+        c2.metric(
+            "Binding CET1 MDA",
+            f"{stack.mda_trigger_cet1:.2%}",
+            delta=f"{stack.mda_headroom_bps:+.0f} bps headroom",
+        )
+        c3.metric(
+            "AT1/T2 Shortfall to CET1",
+            f"{stack.total_shortfall_to_cet1 * 10_000:.0f} bps",
+            help="CET1 absorbed to cover Pillar 1 + P2R AT1/T2 bucket deficits.",
+        )
+    else:
+        c2.metric("Binding CET1 MDA", "Blocked")
+        c3.metric("Missing MDA inputs", str(len(stack.missing_inputs)))
+    assert cap_ladder.trigger_distance_bps is not None
+    c4.metric(
+        f"Contractual Trigger ({cap_ladder.contractual_cet1_trigger:.3%})",
+        f"{cap_ladder.trigger_distance_bps:+.0f} bps",
+        help="Distance from reported CET1 to contractual loss-absorption trigger.",
+    )
+
+    st.info(cap_ladder.coupon_discretion_notice)
+    st.vega_lite_chart(_mda_stack_vega_spec(cap_ladder), width="stretch")
+
+    st.download_button(
+        "Download Capital Ladder Envelope JSON",
+        data=cap_ladder.to_envelope().to_json(),
+        file_name=f"{instrument.instrument_id}_capital_ladder.json",
+        mime="application/json",
+    )
+
+    st.divider()
+    st.subheader("Counterfactual Capital Stress-Path Replay")
+    issuer_paths = [p for p in stress_paths if p.issuer_id == instrument.issuer_id]
+    if not issuer_paths:
+        st.info(f"No counterfactual stress paths loaded for issuer '{instrument.issuer_id}'.")
+        return
+
+    chosen_path = st.selectbox(
+        "Counterfactual stress path",
+        issuer_paths,
+        format_func=lambda p: f"{p.scenario_label} ({p.scenario_name})",
+        key="capital_stress_path_select",
+    )
+    replay = replay_capital_stress_path(
+        instrument=instrument,
+        issuer_state=issuer_state,
+        stress_path=chosen_path,
+        market=market,
+        horizon=1,
+        settlement_days=settlement_days,
+    )
+    st.caption(f"{replay.counterfactual_disclaimer} {replay.management_action_guard}")
+
+    if not replay.is_reconciled:
+        st.error(
+            f"Replay blocked ({replay.reconciliation_status.value}): "
+            + " ".join(replay.reconciliation_notes)
+        )
+        return
+
+    st.vega_lite_chart(_capital_path_vega_spec(replay), width="stretch")
+    st.dataframe(replay.trajectory_dataframe(), hide_index=True, width="stretch")
+
+    if replay.loss_absorption_valuation is not None:
+        lv = replay.loss_absorption_valuation
+        r1, r2, r3 = st.columns(3)
+        r1.metric("Triggered contractual state", lv.spec.event_type.value)
+        r2.metric(
+            "Stressed dirty price",
+            f"{lv.stressed_dirty_price_pct:.3f}%",
+            delta=f"{lv.price_loss_pts:+.3f} pts vs baseline",
+        )
+        r3.metric(
+            "Baseline dirty price (H1)",
+            f"{lv.baseline.dirty_price_pct:.3f}%",
+            help=f"Event date: {lv.spec.event_date}",
+        )
+    else:
+        st.success("No MDA or contractual CET1 trigger breach along this counterfactual path.")
+
+    st.download_button(
+        "Download Stress-Path Replay Envelope JSON",
+        data=replay.to_envelope().to_json(),
+        file_name=f"{instrument.instrument_id}_{chosen_path.scenario_name}_replay.json",
+        mime="application/json",
+    )
+
+
 def main() -> None:
     """Render the app."""
     st.set_page_config(page_title="AT1 Stress Radar", layout="wide")
     st.title("AT1 Stress Radar")
     st.warning(
-        "**Research prototype (v0.3).** All bundled instrument data is synthetic and the valuation "
-        "model is deliberately simplified (flat risk-free + credit spread, constant reset "
-        "benchmark, deterministic call horizons). Outputs are research illustrations, "
-        "not investment recommendations, fair values, or executable prices."
+        "**Research prototype (v0.4).** All bundled instrument and capital data is synthetic "
+        "and models are deterministic illustrations, not investment recommendations, fair "
+        "values, executable prices, or supervisory forecasts."
     )
 
     try:
@@ -590,6 +873,13 @@ def main() -> None:
         scenarios = load_scenarios(SCENARIOS_FILE)
     except ScenarioLoadError as exc:
         st.error(f"Failed to load scenarios: {exc}")
+        return
+
+    try:
+        issuer_states = load_issuer_states(ISSUERS_FILE)
+        stress_paths = load_capital_stress_paths(STRESS_PATHS_FILE)
+    except CapitalLoadError as exc:
+        st.error(f"Failed to load capital disclosures: {exc}")
         return
 
     with st.sidebar:
@@ -729,14 +1019,17 @@ def main() -> None:
             st.error(f"Cannot run two-state stress valuation with these inputs: {exc}")
             return
 
-    tab_cliff, tab_stress, tab_states, tab_terms = st.tabs(
+    tab_capital, tab_cliff, tab_stress, tab_states, tab_terms = st.tabs(
         [
+            "Contract-to-Capital Radar",
             "Extension Cliff & Surfaces",
             "Stress & Attribution",
             "Called vs Extended",
             "Contractual Terms",
         ]
     )
+    with tab_capital:
+        _render_capital_radar_tab(instrument, market, issuer_states, stress_paths, settlement_days)
     with tab_cliff:
         _render_extension_cliff_tab(instrument, market, ladder)
     with tab_stress:

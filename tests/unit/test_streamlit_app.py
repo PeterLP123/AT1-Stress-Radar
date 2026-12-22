@@ -44,3 +44,4 @@ def test_streamlit_app_handles_seasoned_post_first_call_date() -> None:
     at.sidebar.date_input[0].set_value(date(2028, 6, 1)).run()
     assert not at.exception
     assert any("Extension Cliff tab" in info.value for info in at.info)
+    assert any("fully discretionary" in info.value for info in at.info)

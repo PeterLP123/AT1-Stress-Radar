@@ -3,8 +3,10 @@
 instrument_id: synthetic-alpha
 isin: null
 issuer_id: SYNBANK-ALPHA
+issuer_lei: 549300SYNBANKALPHA01
 issuer_name: Synthetic Bank Alpha
 instrument_name: Synthetic Bank Alpha 6.500% Perpetual AT1 (first call 2027)
+trigger_entity: Synthetic Bank Alpha Group
 currency: EUR
 issue_date: 2022-03-15
 notional: 200000.0
@@ -16,6 +18,7 @@ subsequent_call_frequency_months: 60
 reset_benchmark: EUR_MID_SWAP_5Y
 reset_margin_bps: 450.0
 contractual_cet1_trigger: 0.05125
+trigger_basis: consolidated
 loss_absorption_type: temporary_write_down
 coupon_discretion: true
 governing_law: Synthetic (modelled on Irish law)

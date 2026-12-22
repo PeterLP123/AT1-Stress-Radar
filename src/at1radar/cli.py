@@ -11,10 +11,13 @@ Commands
   with explicit nonlinear interaction, and optionally export JSON/CSV evidence.
 - ``at1radar ladder``: build a multi-call extension ladder (including seasoned
   instruments and settlement/accrued conventions), call economics, and Greeks.
+- ``at1radar capital``: reconcile an AT1 against an issuer capital state and
+  report the CRD V MDA stack, trigger distance, and coupon discretion notice.
+- ``at1radar replay``: replay a counterfactual bank capital stress path into
+  deterministic MDA coupon-cancellation or loss-absorption valuation states.
 
-Paths default to ``data/instruments`` and ``data/scenarios/basic_scenarios.yaml``
-relative to the current working directory (i.e. run from the repository root),
-and can be overridden with ``--instruments-dir`` / ``--scenarios-file``.
+Paths default to ``data/instruments``, ``data/scenarios/basic_scenarios.yaml``,
+and ``data/capital/synthetic_*.yaml`` relative to the current working directory.
 """
 
 from __future__ import annotations
@@ -25,6 +28,15 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
+from at1radar.capital.mda import MdaStatus, evaluate_capital_ladder
+from at1radar.capital.path_replay import replay_capital_stress_path
+from at1radar.data.capital_loader import (
+    DEFAULT_ISSUERS_FILE,
+    DEFAULT_STRESS_PATHS_FILE,
+    CapitalLoadError,
+    load_capital_stress_paths,
+    load_issuer_states,
+)
 from at1radar.data.instrument_loader import (
     DEFAULT_INSTRUMENTS_DIR,
     InstrumentLoadError,
@@ -227,6 +239,68 @@ def build_parser() -> argparse.ArgumentParser:
         help="Calendar-day settlement offset added to valuation date. Defaults to 0.",
     )
     ladder.add_argument(
+        "--export-json",
+        type=Path,
+        default=None,
+        help="Write the versioned ResultEnvelope JSON to this path.",
+    )
+
+    capital = subparsers.add_parser(
+        "capital",
+        help="Reconcile an AT1 contract against issuer capital disclosures and MDA stack.",
+    )
+    capital.add_argument("--instrument", required=True, help="instrument_id to inspect.")
+    capital.add_argument(
+        "--issuers-file",
+        type=Path,
+        default=DEFAULT_ISSUERS_FILE,
+        help="YAML file containing IssuerState disclosures.",
+    )
+    capital.add_argument(
+        "--scope",
+        default=None,
+        help="Optional prudential scope override when selecting among issuer states.",
+    )
+    capital.add_argument(
+        "--export-json",
+        type=Path,
+        default=None,
+        help="Write the versioned ResultEnvelope JSON to this path.",
+    )
+
+    replay = subparsers.add_parser(
+        "replay",
+        help="Replay a counterfactual bank capital stress path onto an AT1 contract.",
+    )
+    replay.add_argument("--instrument", required=True, help="instrument_id to evaluate.")
+    replay.add_argument("--path", required=True, help="scenario_name of the capital stress path.")
+    replay.add_argument(
+        "--issuers-file",
+        type=Path,
+        default=DEFAULT_ISSUERS_FILE,
+        help="YAML file containing IssuerState disclosures.",
+    )
+    replay.add_argument(
+        "--stress-paths-file",
+        type=Path,
+        default=DEFAULT_STRESS_PATHS_FILE,
+        help="YAML file containing counterfactual CapitalStressPath definitions.",
+    )
+    replay.add_argument(
+        "--valuation-date",
+        required=True,
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Valuation date (on or after issue date).",
+    )
+    replay.add_argument("--risk-free-rate", required=True, type=float)
+    replay.add_argument("--credit-spread", required=True, type=float)
+    replay.add_argument("--reset-rate", required=True, type=float)
+    replay.add_argument("--horizon", type=int, default=1)
+    replay.add_argument("--settlement-days", type=int, default=0)
+    replay.add_argument("--write-down-fraction", type=float, default=1.0)
+    replay.add_argument("--conversion-recovery", type=float, default=0.25)
+    replay.add_argument(
         "--export-json",
         type=Path,
         default=None,
@@ -462,6 +536,142 @@ def _cmd_ladder(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_capital(args: argparse.Namespace) -> int:
+    instruments = {i.instrument_id: i for i in load_instruments(args.instruments_dir)}
+    if args.instrument not in instruments:
+        raise InstrumentLoadError(
+            f"unknown instrument '{args.instrument}'; available: {sorted(instruments)}"
+        )
+    instrument = instruments[args.instrument]
+    issuer_states = load_issuer_states(args.issuers_file)
+    candidates = [s for s in issuer_states if s.identity.issuer_id == instrument.issuer_id]
+    if args.scope is not None:
+        candidates = [s for s in candidates if s.identity.prudential_scope.value == args.scope]
+    if not candidates:
+        raise CapitalLoadError(
+            f"no issuer capital state found for issuer_id='{instrument.issuer_id}'"
+            + (f" and scope='{args.scope}'" if args.scope is not None else "")
+        )
+    issuer_state = candidates[0]
+    result = evaluate_capital_ladder(instrument, issuer_state)
+
+    print(f"{instrument.instrument_name} ({instrument.instrument_id}) — capital ladder")
+    print(
+        f"issuer {issuer_state.identity.issuer_name} | LEI {issuer_state.identity.issuer_lei} | "
+        f"scope {issuer_state.identity.prudential_scope.value} | as-of {issuer_state.as_of_date}"
+    )
+    print(f"Reconciliation: {result.reconciliation_status.value}")
+    for note in result.reconciliation_notes:
+        print(f"  {note}")
+    if result.is_reconciled and result.mda_stack is not None:
+        stack = result.mda_stack
+        print(f"  Reported CET1 ratio:          {stack.reported_cet1_ratio:.2%}")
+        print(
+            f"  Contractual CET1 trigger:     {result.contractual_cet1_trigger:.3%} "
+            f"(distance {result.trigger_distance_bps:+.1f} bps)"
+        )
+        if stack.status is MdaStatus.AVAILABLE and stack.mda_trigger_cet1 is not None:
+            assert stack.p2r_cet1 is not None
+            assert stack.total_shortfall_to_cet1 is not None
+            assert stack.combined_buffer_requirement is not None
+            assert stack.mda_headroom_bps is not None
+            print(
+                f"  Binding CET1 MDA trigger:     {stack.mda_trigger_cet1:.3%} "
+                f"(headroom {stack.mda_headroom_bps:+.1f} bps, breached={stack.mda_breached})"
+            )
+            print(
+                f"    P1 CET1 {stack.pillar1_cet1:.2%} + P2R CET1 {stack.p2r_cet1:.2%} + "
+                f"AT1/T2 shortfall {stack.total_shortfall_to_cet1:.2%} + "
+                f"CBR {stack.combined_buffer_requirement:.2%}"
+            )
+            if stack.p2g_non_binding_threshold is not None and stack.p2g_headroom_bps is not None:
+                print(
+                    f"  Non-binding P2G threshold:    {stack.p2g_non_binding_threshold:.3%} "
+                    f"(headroom {stack.p2g_headroom_bps:+.1f} bps, non-binding)"
+                )
+        else:
+            print(f"  MDA stack blocked (missing inputs): {', '.join(stack.missing_inputs)}")
+    print(f"Coupon discretion: {result.coupon_discretion_notice}")
+    if args.export_json is not None:
+        written = result.to_envelope().write_json(args.export_json)
+        print(f"Exported versioned ResultEnvelope JSON: {written}")
+    return 0
+
+
+def _cmd_replay(args: argparse.Namespace) -> int:
+    instruments = {i.instrument_id: i for i in load_instruments(args.instruments_dir)}
+    if args.instrument not in instruments:
+        raise InstrumentLoadError(
+            f"unknown instrument '{args.instrument}'; available: {sorted(instruments)}"
+        )
+    instrument = instruments[args.instrument]
+    issuer_states = load_issuer_states(args.issuers_file)
+    matching_states = [s for s in issuer_states if s.identity.issuer_id == instrument.issuer_id]
+    if not matching_states:
+        raise CapitalLoadError(f"no issuer state found for issuer_id='{instrument.issuer_id}'")
+    issuer_state = matching_states[0]
+
+    paths = load_capital_stress_paths(args.stress_paths_file)
+    matching_paths = [p for p in paths if p.scenario_name == args.path]
+    if not matching_paths:
+        avail = sorted({p.scenario_name for p in paths})
+        raise CapitalLoadError(f"unknown stress path '{args.path}'; available: {avail}")
+    stress_path = matching_paths[0]
+    market = MarketAssumptions(
+        valuation_date=args.valuation_date,
+        risk_free_rate=args.risk_free_rate,
+        credit_spread=args.credit_spread,
+        assumed_reset_benchmark_rate=args.reset_rate,
+    )
+    result = replay_capital_stress_path(
+        instrument=instrument,
+        issuer_state=issuer_state,
+        stress_path=stress_path,
+        market=market,
+        horizon=args.horizon,
+        settlement_days=args.settlement_days,
+        write_down_fraction_on_trigger=args.write_down_fraction,
+        conversion_recovery_on_trigger=args.conversion_recovery,
+    )
+
+    print(
+        f"{instrument.instrument_name} ({instrument.instrument_id}) — "
+        f"replay '{stress_path.scenario_name}'"
+    )
+    print(f"Notice: {result.counterfactual_disclaimer}")
+    print(f"Management actions: {result.management_action_guard}")
+    print(f"Reconciliation: {result.reconciliation_status.value}")
+    if result.is_reconciled:
+        print(
+            f"  {'Yr':>2}  {'Date':<10}  {'CET1':>7}  {'MDA':>7}  {'MDA bps':>9}  "
+            f"{'Trig bps':>9}  {'Breach':<12}"
+        )
+        for pt in result.trajectory:
+            mda_str = f"{pt.mda_trigger_cet1:.2%}" if pt.mda_trigger_cet1 is not None else "   n/a "
+            mda_bps = (
+                f"{pt.mda_headroom_bps:>+9.1f}" if pt.mda_headroom_bps is not None else "      n/a"
+            )
+            breach = "TRIGGER" if pt.trigger_breached else ("MDA" if pt.mda_breached else "none")
+            print(
+                f"  {pt.year:>2}  {pt.reference_date!s:<10}  {pt.cet1_ratio:>7.2%}  "
+                f"{mda_str:>7}  {mda_bps}  {pt.trigger_distance_bps:>+9.1f}  {breach:<12}"
+            )
+        if result.loss_absorption_valuation is not None:
+            lv = result.loss_absorption_valuation
+            print(
+                f"Triggered state: {lv.spec.event_type.value} on {lv.spec.event_date} | "
+                f"baseline {lv.baseline.dirty_price_pct:.3f}% -> stressed "
+                f"{lv.stressed_dirty_price_pct:.3f}% ({lv.price_loss_pts:+.3f} pts)"
+            )
+        else:
+            print("Triggered state: none (no MDA or contractual CET1 trigger breach along path)")
+    print(f"Coupon discretion: {result.coupon_discretion_notice}")
+    if args.export_json is not None:
+        written = result.to_envelope().write_json(args.export_json)
+        print(f"Exported versioned ResultEnvelope JSON: {written}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point. Returns a process exit code."""
     args = build_parser().parse_args(argv)
@@ -472,10 +682,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         "price": _cmd_price,
         "stress": _cmd_stress,
         "ladder": _cmd_ladder,
+        "capital": _cmd_capital,
+        "replay": _cmd_replay,
     }
     try:
         return handlers[args.command](args)
-    except (InstrumentLoadError, ScenarioLoadError, ValueError, OSError) as exc:
+    except (
+        InstrumentLoadError,
+        ScenarioLoadError,
+        CapitalLoadError,
+        ValueError,
+        OSError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
