@@ -104,3 +104,41 @@ def test_invalid_isin_rejected() -> None:
 def test_reset_margin_converted_with_bps_over_10_000() -> None:
     instrument = make_instrument(reset_margin_bps=450.0)
     assert instrument.reset_margin == pytest.approx(0.045)
+
+
+def test_real_instrument_accepts_full_verified_provenance() -> None:
+    instrument = make_instrument(
+        is_synthetic=False,
+        isin="XS1234567890",
+        terms_source_url="https://example.org/prospectus.pdf",
+        terms_source_sha256="a" * 64,
+        trigger_basis="consolidated",
+    )
+    assert instrument.is_synthetic is False
+    assert instrument.isin == "XS1234567890"
+    assert instrument.trigger_basis is not None
+    assert instrument.trigger_basis.value == "consolidated"
+
+
+@pytest.mark.parametrize(
+    "missing_field",
+    ["isin", "terms_source_url", "terms_source_sha256", "trigger_basis"],
+)
+def test_real_instrument_rejected_when_provenance_missing(missing_field: str) -> None:
+    overrides: dict[str, object] = {
+        "is_synthetic": False,
+        "isin": "XS1234567890",
+        "terms_source_url": "https://example.org/prospectus.pdf",
+        "terms_source_sha256": "b" * 64,
+        "trigger_basis": "consolidated",
+    }
+    overrides[missing_field] = None
+    with pytest.raises(ValidationError, match=missing_field):
+        make_instrument(**overrides)
+
+
+def test_invalid_source_url_or_sha256_rejected() -> None:
+    with pytest.raises(ValidationError, match="terms_source_url"):
+        make_instrument(terms_source_url="ftp://not-http.example/file.pdf")
+    with pytest.raises(ValidationError, match="terms_source_sha256"):
+        make_instrument(terms_source_sha256="not-a-sha256")

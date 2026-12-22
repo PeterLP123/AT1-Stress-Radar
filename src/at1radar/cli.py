@@ -9,6 +9,8 @@ Commands
   split risk-free + credit-spread mode).
 - ``at1radar stress``: run a named stress scenario, report factor attribution
   with explicit nonlinear interaction, and optionally export JSON/CSV evidence.
+- ``at1radar ladder``: build a multi-call extension ladder (including seasoned
+  instruments and settlement/accrued conventions), call economics, and Greeks.
 
 Paths default to ``data/instruments`` and ``data/scenarios/basic_scenarios.yaml``
 relative to the current working directory (i.e. run from the repository root),
@@ -34,6 +36,7 @@ from at1radar.data.scenario_loader import (
     load_scenarios,
 )
 from at1radar.domain.scenarios import CallState
+from at1radar.pricing.extension_cliff import build_extension_ladder
 from at1radar.pricing.state_pricing import (
     MarketAssumptions,
     value_both_states,
@@ -179,6 +182,55 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Write combined base and stressed cash flows to this CSV path.",
+    )
+
+    ladder = subparsers.add_parser(
+        "ladder",
+        help="Build a multi-call extension ladder with call economics and Greeks.",
+    )
+    ladder.add_argument("--instrument", required=True, help="instrument_id to analyse.")
+    ladder.add_argument(
+        "--valuation-date",
+        required=True,
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Valuation date (on or after issue date, including seasoned post-first-call dates).",
+    )
+    ladder.add_argument(
+        "--risk-free-rate",
+        required=True,
+        type=float,
+        help="Annual risk-free rate as a decimal, e.g. 0.03 for 3%%.",
+    )
+    ladder.add_argument(
+        "--credit-spread",
+        required=True,
+        type=float,
+        help="Annual credit spread as a decimal, e.g. 0.05 for 5%%.",
+    )
+    ladder.add_argument(
+        "--reset-rate",
+        required=True,
+        type=float,
+        help="Assumed reset benchmark rate as a decimal, e.g. 0.03 for 3%%.",
+    )
+    ladder.add_argument(
+        "--horizons",
+        type=int,
+        default=5,
+        help="Number of call horizons to evaluate (0..N-1). Defaults to 5.",
+    )
+    ladder.add_argument(
+        "--settlement-days",
+        type=int,
+        default=0,
+        help="Calendar-day settlement offset added to valuation date. Defaults to 0.",
+    )
+    ladder.add_argument(
+        "--export-json",
+        type=Path,
+        default=None,
+        help="Write the versioned ResultEnvelope JSON to this path.",
     )
     return parser
 
@@ -347,6 +399,69 @@ def _cmd_stress(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ladder(args: argparse.Namespace) -> int:
+    instruments = {i.instrument_id: i for i in load_instruments(args.instruments_dir)}
+    if args.instrument not in instruments:
+        raise InstrumentLoadError(
+            f"unknown instrument '{args.instrument}'; available: {sorted(instruments)}"
+        )
+    instrument = instruments[args.instrument]
+    market = MarketAssumptions(
+        valuation_date=args.valuation_date,
+        risk_free_rate=args.risk_free_rate,
+        credit_spread=args.credit_spread,
+        assumed_reset_benchmark_rate=args.reset_rate,
+    )
+    ladder = build_extension_ladder(
+        instrument=instrument,
+        market=market,
+        num_horizons=args.horizons,
+        settlement_days=args.settlement_days,
+    )
+
+    print(f"{instrument.instrument_name} ({instrument.instrument_id}) — extension ladder")
+    print(
+        f"valuation {market.valuation_date} | settlement {ladder.settlement_date} "
+        f"(T+{ladder.settlement_days}) | rf {market.risk_free_rate:.4%} + "
+        f"cs {market.credit_spread:.4%} = {market.discount_rate:.4%} | "
+        f"reset {market.assumed_reset_benchmark_rate:.4%}"
+    )
+    print("Simplified extension-cliff ladder (research illustration, not fair value):")
+    print(
+        f"  {'H':>2}  {'Call date':<10}  {'Dirty %':>8}  {'Clean %':>8}  {'Accr %':>7}  "
+        f"{'Incr pts':>9}  {'Cum pts':>9}  {'CS01 pts':>9}  {'Rst01 pts':>9}  {'CFs':>4}"
+    )
+    metrics_by_h = {m.horizon: m for m in ladder.risk_metrics}
+    for h in ladder.horizons:
+        risk = metrics_by_h[h.horizon]
+        print(
+            f"  {h.horizon:>2}  {h.call_date!s:<10}  {h.dirty_price_pct:>8.3f}  "
+            f"{h.clean_price_pct:>8.3f}  {h.accrued_pct:>7.3f}  "
+            f"{h.incremental_extension_pts:>+9.3f}  {h.cumulative_extension_pts:>+9.3f}  "
+            f"{risk.cs01_pts:>+9.4f}  {risk.reset_dv01_pts:>+9.4f}  {h.num_cashflows:>4}"
+        )
+
+    if ladder.call_economics is not None:
+        econ = ladder.call_economics
+        print(f"Call economics (horizon 0 -> horizon {econ.comparison_horizon}):")
+        print(
+            f"  Break-even reset benchmark:  {econ.break_even_reset_benchmark_rate:.4%} "
+            f"(current {econ.current_reset_benchmark_rate:.4%}, "
+            f"gap {econ.reset_rate_gap_bps:+.1f} bps)"
+        )
+        print(
+            f"  Refinancing spread threshold: {econ.refinancing_spread_threshold_bps:.1f} bps "
+            f"(current {econ.current_credit_spread_bps:.1f} bps, "
+            f"margin {econ.contractual_reset_margin_bps:.1f} bps, "
+            f"spread vs threshold {econ.spread_vs_threshold_bps:+.1f} bps)"
+        )
+
+    if args.export_json is not None:
+        written = ladder.to_envelope().write_json(args.export_json)
+        print(f"Exported versioned ResultEnvelope JSON: {written}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point. Returns a process exit code."""
     args = build_parser().parse_args(argv)
@@ -356,6 +471,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "list-scenarios": _cmd_list_scenarios,
         "price": _cmd_price,
         "stress": _cmd_stress,
+        "ladder": _cmd_ladder,
     }
     try:
         return handlers[args.command](args)

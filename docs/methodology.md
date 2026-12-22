@@ -1,37 +1,70 @@
 # Methodology
 
-This document describes the model implemented in version `0.2.0`. The
+This document describes the model implemented in version `0.3.0`. The
 [roadmap](roadmap.md) separates planned methods from the calculations that
 exist today.
 
 ## Implemented scope
 
-The model accepts a valuation date on or after issue and strictly before the
-first call date. It generates the remaining contractual coupons to an assumed
-terminal call date, repays notional at that date, and discounts every payment.
-The stress engine applies named scenarios to decomposed market assumptions and
-decomposes the resulting value change across risk factors.
+The two-state pricer (`value_state`, `value_state_from_market`) and two-state
+stress engine accept a valuation date on or after issue and strictly before the
+first call date. The generalized extension-cliff engine (`extension_cliff`)
+accepts any valuation date on or after issue—including seasoned post-first-call
+dates—computes settlement-date accrued interest (clean vs. dirty prices),
+evaluates call horizons `0..N-1`, solves deterministic call-vs-extend economic
+thresholds, computes central-difference Greeks, and evaluates 2D sensitivity
+surfaces.
 
-## Called versus extended states
+## Called versus extended states and multi-call horizons
 
 AT1 instruments are perpetual but callable by the issuer, typically first at
 around five years after issue and periodically thereafter. Whether the issuer
 calls is an economic decision (refinancing cost versus the reset coupon) and
-a supervisory one. Rather than model that decision, the prototype values two
-transparent deterministic states:
+a supervisory one. Rather than model that decision probabilistically, the model
+values transparent deterministic call horizons:
 
-- **`called_at_first_call`** — the instrument is redeemed at par on the
-  first call date. Only the remaining fixed coupons and the principal at the
-  first call date are paid.
-- **`extended_to_next_call`** — the issuer skips the first call once. The
-  terminal date is the first call date plus the instrument's
-  `subsequent_call_frequency_months`, and redemption at par occurs there.
-  Coupons between the first call date and the terminal date pay the reset
-  rate.
+- **Two-state mode:** `called_at_first_call` and `extended_to_next_call`.
+- **Call-horizon ladder (`0..N-1`):** horizon `0` is the earliest contractual
+  call date strictly after `settlement_date` (`first_call_date` before first
+  call, or the next upcoming call date for seasoned instruments). Horizon `k`
+  steps `k * subsequent_call_frequency_months` from horizon `0`, anchored at
+  `issue_date` so month-end dates always remain on the contractual schedule.
 
-The difference between the two state values isolates the *extension impact*
-under fixed discounting assumptions. Neither state is a prediction; a real
-valuation would weight many extension horizons by call probabilities.
+## Settlement and accrued interest (clean vs. dirty price)
+
+For a calendar-day settlement offset `settlement_days >= 0`, the settlement date
+is `settlement_date = valuation_date + settlement_days`. Remaining cash flows
+strictly after `settlement_date` are discounted to `settlement_date` to yield
+the **dirty present value**. Accrued interest is computed over
+`[period_start, settlement_date]` in the active coupon period using the
+instrument's day-count convention and active coupon rate (fixed pre-reset or
+`benchmark + margin` post-reset):
+
+```
+accrued_interest = notional * active_coupon_rate * year_fraction(period_start, settlement_date)
+clean_present_value = dirty_present_value - accrued_interest
+```
+
+On the issue date or any exact coupon payment date (`settlement_date == period_start`),
+accrued interest is `0.0` and clean equals dirty.
+
+## Call economics and risk sensitivities
+
+Comparing horizon `k` (default `1`) against horizon `0`:
+
+- **Break-even reset benchmark ($b^*$):** closed-form reset benchmark rate at
+  which $V(k, b^*) = V(0, b^*)$, exploiting linearity of post-reset coupons in
+  the benchmark rate.
+- **Refinancing spread threshold ($s^*$):** credit spread (in bps) solved via
+  safeguarded bisection where $V(k, s^*) = V(0, s^*)$. When the prevailing
+  credit spread exceeds $s^*$, extending lowers model PV (refinancing would cost
+  the issuer more than leaving the bond outstanding at its reset coupon).
+- **Risk sensitivities:** central finite differences ($\pm 1\text{ bp}$) give
+  `DV01` (risk-free rate), `CS01` (credit spread), `Reset-DV01` (assumed reset
+  benchmark, which partially offsets `DV01` on extended/seasoned horizons), and
+  `Net Rate DV01` (joint parallel shift of risk-free and reset rates).
+- **Yield-to-Call:** annualized IRR $y$ solving
+  $\sum_i \text{CF}_i (1 + y)^{-t_i} = \text{dirty PV}$.
 
 ## Coupon reset assumption
 
@@ -54,13 +87,13 @@ model transparent and testable.
 All cash flows are discounted with an annual rate:
 
 ```
-DF(t) = (1 + r) ^ (-t),   t = actual days from valuation to payment / 365.25
+DF(t) = (1 + r) ^ (-t),   t = actual days from settlement/valuation to payment / 365.25
 ```
 
 Two equivalent input modes are supported:
 
 - **Flat mode (`v0.1` compatibility):** a single annual rate `r`.
-- **Decomposed mode (`v0.2`):** explicit `risk_free_rate` ($r_f$) and
+- **Decomposed mode (`v0.2`+):** explicit `risk_free_rate` ($r_f$) and
   `credit_spread` ($s$), with effective annual discount rate $r = r_f + s$.
 
 When $r_f + s = r$, both modes produce identical present values. Splitting

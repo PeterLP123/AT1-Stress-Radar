@@ -1,1 +1,57 @@
-"""Simplified state-contingent valuation models."""
+"""Deterministic state-contingent valuation and extension-cliff analytics."""
+
+from at1radar.pricing.extension_cliff import (
+    CallEconomics,
+    ExtensionLadderResult,
+    HorizonValuation,
+    RiskMetrics,
+    SensitivityAxis,
+    SensitivitySurface,
+    break_even_reset_benchmark_rate,
+    build_extension_ladder,
+    call_date_for_horizon,
+    compute_call_economics,
+    compute_risk_metrics,
+    compute_sensitivity_surface,
+    refinancing_spread_threshold_bps,
+    settlement_date_for,
+    solve_yield_to_call,
+    value_at_call_horizon,
+)
+from at1radar.pricing.state_pricing import (
+    DAYS_PER_YEAR,
+    MarketAssumptions,
+    StateValuationResult,
+    terminal_date_for_state,
+    value_both_states,
+    value_both_states_from_market,
+    value_state,
+    value_state_from_market,
+)
+
+__all__ = [
+    "DAYS_PER_YEAR",
+    "CallEconomics",
+    "ExtensionLadderResult",
+    "HorizonValuation",
+    "MarketAssumptions",
+    "RiskMetrics",
+    "SensitivityAxis",
+    "SensitivitySurface",
+    "StateValuationResult",
+    "break_even_reset_benchmark_rate",
+    "build_extension_ladder",
+    "call_date_for_horizon",
+    "compute_call_economics",
+    "compute_risk_metrics",
+    "compute_sensitivity_surface",
+    "refinancing_spread_threshold_bps",
+    "settlement_date_for",
+    "solve_yield_to_call",
+    "terminal_date_for_state",
+    "value_at_call_horizon",
+    "value_both_states",
+    "value_both_states_from_market",
+    "value_state",
+    "value_state_from_market",
+]

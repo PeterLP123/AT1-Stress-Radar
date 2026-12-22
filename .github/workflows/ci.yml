@@ -30,3 +30,6 @@ jobs:
 
       - name: pytest with coverage
         run: uv run pytest
+
+      - name: Build wheel and sdist
+        run: uv build
