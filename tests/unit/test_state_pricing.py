@@ -214,3 +214,73 @@ def test_non_finite_reset_rate_rejected(alpha_instrument: AT1Instrument, reset_r
             DISCOUNT_RATE,
             reset_rate,
         )
+
+
+def test_decomposed_market_matches_flat_rate_mode(alpha_instrument: AT1Instrument) -> None:
+    from at1radar.pricing.state_pricing import (
+        MarketAssumptions,
+        value_both_states_from_market,
+    )
+
+    market = MarketAssumptions(
+        valuation_date=VALUATION_DATE,
+        risk_free_rate=0.03,
+        credit_spread=0.05,
+        assumed_reset_benchmark_rate=RESET_BENCHMARK_RATE,
+    )
+    flat_results = value_both_states(
+        alpha_instrument, VALUATION_DATE, DISCOUNT_RATE, RESET_BENCHMARK_RATE
+    )
+    split_results = value_both_states_from_market(alpha_instrument, market)
+
+    for state in CallState:
+        assert split_results[state].present_value == pytest.approx(
+            flat_results[state].present_value
+        )
+        assert split_results[state].model_price_pct_of_notional == pytest.approx(
+            flat_results[state].model_price_pct_of_notional
+        )
+        assert split_results[state].assumptions["discount_mode"] == "decomposed"
+        assert split_results[state].assumptions["risk_free_rate"] == pytest.approx(0.03)
+        assert split_results[state].assumptions["credit_spread"] == pytest.approx(0.05)
+        assert split_results[state].assumptions["total_discount_rate"] == pytest.approx(0.08)
+
+
+@pytest.mark.parametrize(
+    ("field", "kwargs"),
+    [
+        ("risk_free_rate", {"risk_free_rate": float("nan"), "credit_spread": 0.05}),
+        ("credit_spread", {"risk_free_rate": 0.03, "credit_spread": float("inf")}),
+        (
+            "assumed_reset_benchmark_rate",
+            {
+                "risk_free_rate": 0.03,
+                "credit_spread": 0.05,
+                "assumed_reset_benchmark_rate": float("-inf"),
+            },
+        ),
+    ],
+)
+def test_market_assumptions_rejects_non_finite_values(field: str, kwargs: dict[str, float]) -> None:
+    from at1radar.pricing.state_pricing import MarketAssumptions
+
+    defaults: dict[str, float] = {
+        "risk_free_rate": 0.03,
+        "credit_spread": 0.05,
+        "assumed_reset_benchmark_rate": RESET_BENCHMARK_RATE,
+    }
+    defaults.update(kwargs)
+    with pytest.raises(ValueError, match=f"{field} must be finite"):
+        MarketAssumptions(valuation_date=VALUATION_DATE, **defaults)
+
+
+def test_market_assumptions_rejects_total_discount_below_minus_one() -> None:
+    from at1radar.pricing.state_pricing import MarketAssumptions
+
+    with pytest.raises(ValueError, match="greater than -1"):
+        MarketAssumptions(
+            valuation_date=VALUATION_DATE,
+            risk_free_rate=-0.6,
+            credit_spread=-0.5,
+            assumed_reset_benchmark_rate=RESET_BENCHMARK_RATE,
+        )

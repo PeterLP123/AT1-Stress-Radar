@@ -4,4 +4,4 @@ This package is a research tool. It does not provide investment advice,
 executable prices, regulatory opinions, or definitive AT1 valuations.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

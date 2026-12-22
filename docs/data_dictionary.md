@@ -1,10 +1,9 @@
 # Data dictionary
 
 Conventions used throughout: **rates are decimals** (`0.065` = 6.5%);
-**dates** are ISO `YYYY-MM-DD` (PyYAML parses them to `datetime.date`). The
-implemented cash-flow engine converts `reset_margin_bps` with `bps / 10_000`.
-Scenario `*_shock_bps` fields are expressed in basis points but are only
-validated in version `0.1.0`; no scenario shock is converted or applied yet.
+**dates** are ISO `YYYY-MM-DD` (PyYAML parses them to `datetime.date`).
+Basis-point fields (`reset_margin_bps` and scenario `*_shock_bps`) are
+converted with `bps / 10_000`.
 
 ## Instrument fields (`data/instruments/*.yaml`)
 
@@ -40,9 +39,7 @@ validation rather than being defaulted.
 ## Scenario fields (`data/scenarios/*.yaml`)
 
 A file holds a top-level `scenarios:` list, each entry validated by
-`at1radar.domain.scenarios.Scenario`. **These fields are placeholders for a
-future decomposition engine** — the current application validates them but
-does not apply the shocks.
+`at1radar.domain.scenarios.Scenario` and applied by `at1radar.stress`.
 
 | Field | Type | Constraints | Description |
 |---|---|---|---|
@@ -51,14 +48,27 @@ does not apply the shocks.
 | `risk_free_rate_shock_bps` | float | −1000 to 1000 | Parallel shock to the risk-free rate, in basis points. |
 | `credit_spread_shock_bps` | float | −2000 to 2000 | Shock to the instrument's credit spread, in basis points. |
 | `reset_rate_shock_bps` | float | −1000 to 1000 | Shock to the assumed reset benchmark rate, in basis points. |
-| `call_assumption` | enum | `called_at_first_call`, `extended_to_next_call` | Deterministic call state; may become a call probability later. |
-| `issuer_equity_shock` | float or null | optional; −1 to 1 | Issuer equity return shock as a decimal (`-0.30` = −30%). |
-| `cet1_ratio_shock` | float or null | optional; −0.2 to 0.2 | Additive shock to the CET1 ratio as a decimal (`-0.02` = −2 percentage points). |
+| `call_assumption` | enum | `called_at_first_call`, `extended_to_next_call` | Deterministic call state applied under the scenario. |
+| `issuer_equity_shock` | float or null | optional; −1 to 1 | Issuer equity return shock as a decimal (`-0.30` = −30%). Informational only in `v0.2`. |
+| `cet1_ratio_shock` | float or null | optional; −0.2 to 0.2 | Additive shock to the CET1 ratio as a decimal (`-0.02` = −2 pts). Informational only in `v0.2`. |
+
+## Market assumptions (`MarketAssumptions`)
+
+`at1radar.pricing.state_pricing.MarketAssumptions` captures decomposed market
+valuation inputs for `value_state_from_market` and `run_stress_scenario`.
+
+| Field | Type | Description |
+|---|---|---|
+| `valuation_date` | date | Valuation date (on or after issue, strictly before first call). |
+| `risk_free_rate` | float | Annual risk-free rate as a decimal. |
+| `credit_spread` | float | Annual AT1 credit spread as a decimal. |
+| `assumed_reset_benchmark_rate` | float | Constant benchmark rate assumed after first reset, as a decimal. |
+| `discount_rate` (property) | float | Combined annual discount rate `risk_free_rate + credit_spread` (must be > −1). |
 
 ## State valuation result
 
-`at1radar.pricing.state_pricing.value_state` returns a frozen
-`StateValuationResult`. `value_both_states` returns one result per `CallState`.
+`at1radar.pricing.state_pricing.value_state` and `value_state_from_market`
+return a frozen `StateValuationResult`.
 
 | Field | Type | Description |
 |---|---|---|
@@ -67,8 +77,26 @@ does not apply the shocks.
 | `present_value` | float | Sum of discounted cash flows in instrument currency. |
 | `model_price_pct_of_notional` | float | `100 * present_value / notional`; `100.0` means par. |
 | `num_cashflows` | int | Number of future payment rows included. |
-| `assumptions` | dict | Valuation date, flat discount rate, assumed reset benchmark, reset margin, and discounting convention used. |
+| `assumptions` | dict | Discount mode (`flat` or `decomposed`), valuation date, rate inputs, reset margin, and discounting convention used. |
 | `cashflows` | pandas DataFrame | Contractual schedule plus discounting columns described below. |
+
+## Stress test result (`StressTestResult`)
+
+`at1radar.stress.engine.run_stress_scenario` returns a frozen `StressTestResult`.
+
+| Field | Type | Description |
+|---|---|---|
+| `instrument` | `AT1Instrument` | Validated instrument evaluated. |
+| `scenario` | `Scenario` | Named scenario applied. |
+| `base_market` / `stressed_market` | `MarketAssumptions` | Unshocked and shocked market inputs. |
+| `base_call_state` | `CallState` | Unshocked baseline call assumption. |
+| `base_valuation` / `stressed_valuation` | `StateValuationResult` | Full base and stressed state valuations and cash flows. |
+| `pv_change` / `price_change_pts` | float | Direct stressed minus base change in currency and percentage points of notional. |
+| `attribution` | tuple[`FactorAttribution`] | Standalone impacts (`risk_free_rate`, `credit_spread`, `reset_rate`, `call_state`) plus explicit `interaction`. |
+| `informational_shocks` | tuple[`InformationalShock`] | Non-applied context shocks (`issuer_equity_shock`, `cet1_ratio_shock`) when present. |
+| `reconciliation_diff_pv` / `reconciliation_diff_bps` | float | Difference between direct `pv_change` and sum of attribution impacts. |
+| `attribution_method` | str | Decomposition convention (`standalone_with_explicit_interaction`). |
+| `model_version` | str | Package version that produced the run. |
 
 ## Cash-flow schedule columns
 
@@ -87,9 +115,9 @@ remaining payment):
 | `total_cashflow` | float | Coupon plus principal. |
 | `is_post_reset` | bool | True if the period starts on or after the first call date. |
 
-`at1radar.pricing.state_pricing.value_state` appends `years_to_payment`
-(actual days / 365.25), `discount_factor`, and `present_value` columns to the
-schedule it returns in `StateValuationResult.cashflows`.
+`at1radar.pricing.state_pricing` appends `years_to_payment` (actual days /
+365.25), `discount_factor`, and `present_value` columns to the schedule it
+returns in `StateValuationResult.cashflows`.
 
 ## Related documentation
 

@@ -16,18 +16,18 @@ a single model price.
 
 ## Current status
 
-Version `0.1.0` answers one deliberately narrow question: how does a synthetic
-AT1's model value change if it is called at the first call date or extended to
-the next call date?
+Version `0.2.0` adds a deterministic **scenario stress and factor-attribution engine**
+on top of the `v0.1` state pricer:
 
 | Capability | Status |
 |---|---|
 | Typed instrument terms and defensive YAML validation | Working |
 | Issue-anchored fixed-to-reset coupon schedules | Working |
-| Called and one-period-extended state values | Working |
-| CLI and local Streamlit interface | Working |
-| Scenario definitions | Validated only; shocks are not applied yet |
-| Curves, issuer capital data, loss absorption, portfolios, and live data | Not implemented |
+| Called and one-period-extended state values (flat or risk-free + spread) | Working |
+| Named stress scenarios with order-independent factor attribution & interaction | Working |
+| Reproducible JSON/CSV evidence-pack export and replay | Working |
+| CLI (`validate`, `list-instruments`, `list-scenarios`, `price`, `stress`) and Streamlit waterfall UI | Working |
+| Multi-call extension ladders, issuer capital data, loss absorption, portfolios, and live data | Not implemented |
 
 The intended destination is an evidence-linked **extension and capital-action
 risk radar**, not another opaque bond-price calculator. See the
@@ -43,23 +43,33 @@ relative.
 uv sync --locked
 uv run at1radar validate
 uv run at1radar list-instruments
+uv run at1radar list-scenarios
 ```
 
-Price the sample Alpha instrument under both supported call states:
+Price the sample Alpha instrument under both supported call states (either with
+a single `--discount-rate` or split `--risk-free-rate` and `--credit-spread`):
 
 ```bash
 uv run at1radar price \
   --instrument synthetic-alpha \
   --valuation-date 2025-06-30 \
-  --discount-rate 0.08 \
+  --risk-free-rate 0.03 \
+  --credit-spread 0.05 \
   --reset-rate 0.03
 ```
 
-The final lines should look like this:
+Run a named stress scenario with factor attribution and export a reproducible
+JSON evidence pack:
 
-```text
-  called_at_first_call     terminal 2027-03-15  PV     199,557.07 EUR  price   99.779% of notional  (4 cash flows)
-  extended_to_next_call    terminal 2032-03-15  PV     197,084.33 EUR  price   98.542% of notional  (14 cash flows)
+```bash
+uv run at1radar stress \
+  --instrument synthetic-alpha \
+  --scenario forced_extension \
+  --valuation-date 2025-06-30 \
+  --risk-free-rate 0.03 \
+  --credit-spread 0.05 \
+  --reset-rate 0.03 \
+  --export-json /tmp/forced_extension_evidence.json
 ```
 
 Launch the local interface:
@@ -68,8 +78,9 @@ Launch the local interface:
 uv run streamlit run app/streamlit_app.py
 ```
 
-The app lets you inspect terms, change valuation assumptions, compare the two
-states, and audit every generated cash flow.
+The app lets you inspect terms, switch between decomposed (risk-free + spread)
+and flat discounting, run named scenarios with an attribution waterfall chart,
+download JSON/CSV evidence packs, and audit every generated cash flow.
 
 ## Use as a Python package
 
@@ -78,36 +89,49 @@ from datetime import date
 from pathlib import Path
 
 from at1radar.data.instrument_loader import load_instrument
-from at1radar.pricing.state_pricing import value_both_states
+from at1radar.data.scenario_loader import load_scenarios
+from at1radar.pricing.state_pricing import MarketAssumptions
+from at1radar.stress.engine import run_stress_scenario
 
 instrument = load_instrument(
     Path("data/instruments/synthetic_bank_alpha_at1.yaml")
 )
-results = value_both_states(
-    instrument=instrument,
+scenarios = {s.name: s for s in load_scenarios()}
+market = MarketAssumptions(
     valuation_date=date(2025, 6, 30),
-    flat_discount_rate=0.08,
+    risk_free_rate=0.03,
+    credit_spread=0.05,
     assumed_reset_benchmark_rate=0.03,
 )
+result = run_stress_scenario(
+    instrument=instrument,
+    scenario=scenarios["forced_extension"],
+    market=market,
+)
 
-for state, result in results.items():
-    print(
-        state.value,
-        result.terminal_date,
-        f"{result.model_price_pct_of_notional:.2f}%",
-    )
+print(f"Base: {result.base_valuation.model_price_pct_of_notional:.3f}%")
+print(f"Stressed: {result.stressed_valuation.model_price_pct_of_notional:.3f}%")
+for entry in result.attribution:
+    print(f"  {entry.label}: {entry.price_impact_pts:+.3f} pts")
 ```
 
 ## Model boundary
 
-The current engine generates contractual cash flows and discounts them at a
-single flat annual rate. Post-reset coupons use a constant assumed benchmark
-plus the contractual reset margin. It supports `ACT_365`, an approximate
-`ACT_ACT`, and US `THIRTY_360` accrual.
+The engine generates contractual cash flows and discounts them using either a
+single flat annual rate (`r`) or split risk-free rate plus credit spread
+(`r_f + s`). Post-reset coupons use a constant assumed benchmark plus the
+contractual reset margin. It supports `ACT_365`, an approximate `ACT_ACT`, and
+US `THIRTY_360` accrual.
+
+Scenario attribution evaluates each modelled factor (`risk_free_rate`,
+`credit_spread`, `reset_rate`, `call_state`) standalone from the base state and
+reports cross-factor convexity/duration amplification as an explicit
+`interaction` term. Scenario equity and CET1 shocks are preserved as
+informational context only until an as-of-dated issuer capital state exists.
 
 It does **not** currently model:
 
-- separate risk-free curves and credit spreads;
+- term structures of risk-free rates or forward reset curves;
 - call probabilities or more than one extension horizon;
 - coupon cancellation, maximum distributable amount (MDA) restrictions, CET1
   trigger events, write-down, or equity conversion;
@@ -123,8 +147,8 @@ conventions, and consequences of each simplification.
 ## Data conventions
 
 - Rates are decimals: `0.08` means 8%.
-- Basis-point fields use quoted bps: `450` means 450 bps. Scenario shocks are
-  not converted or applied until the scenario engine is implemented.
+- Basis-point fields use quoted bps: `450` means 450 bps, converted with
+  `bps / 10_000`.
 - Dates use ISO `YYYY-MM-DD`.
 - Every bundled instrument sets `is_synthetic: true` and records its source
   and verification date.
@@ -135,22 +159,23 @@ or scenario. Validate changes with `uv run at1radar validate`.
 ## Repository map
 
 ```text
-app/streamlit_app.py        local user interface
+app/streamlit_app.py        local user interface (stress waterfall + state comparison)
 data/instruments/           synthetic instrument YAML
-data/scenarios/             starting scenario definitions
+data/scenarios/             named stress scenario definitions
 docs/                       architecture, methodology, data reference, roadmap
 src/at1radar/domain/        validated instruments and scenario types
 src/at1radar/data/          defensive YAML loaders
 src/at1radar/cashflows/     coupon schedule generation
-src/at1radar/pricing/       deterministic state valuation
-src/at1radar/cli.py         validate, list-instruments, and price commands
-tests/                      unit, boundary, loader, and CLI tests
+src/at1radar/pricing/       deterministic state valuation (flat & decomposed)
+src/at1radar/stress/        scenario stress engine, attribution, and evidence export
+src/at1radar/cli.py         validate, list-instruments, list-scenarios, price, stress
+tests/                      unit, boundary, loader, stress, CLI, and AppTest suites
 ```
 
 ## Documentation
 
 - [Architecture](docs/architecture.md): current package boundaries and data flow.
-- [Methodology](docs/methodology.md): pricing equations, assumptions, and limits.
+- [Methodology](docs/methodology.md): pricing and attribution equations, assumptions, and limits.
 - [Data dictionary](docs/data_dictionary.md): input fields and output records.
 - [Roadmap](docs/roadmap.md): differentiated product direction and delivery gates.
 
@@ -164,6 +189,5 @@ uv run pytest
 uv build
 ```
 
-`pytest` enforces at least 80% coverage of the installable `at1radar` package.
-The Streamlit app sits outside that coverage target, so UI changes also need a
-Streamlit `AppTest` smoke check.
+`pytest` enforces at least 80% coverage of the installable `at1radar` package
+and includes Streamlit `AppTest` smoke coverage for `app/streamlit_app.py`.
