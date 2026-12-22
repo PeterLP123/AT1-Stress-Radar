@@ -72,10 +72,21 @@ conventions.
 
 ### `at1radar.pricing`
 
-Deterministic state valuation. It maps a `CallState` to a terminal date, asks
-`cashflows` for the schedule, discounts each payment with either a flat annual
-rate (`r`) or split risk-free rate plus credit spread (`MarketAssumptions`,
-`r_f + s`), and returns a `StateValuationResult`. It has no file or UI concerns.
+Deterministic valuation and extension-cliff analytics, with no file or UI concerns:
+
+- `state_pricing.py` values the two deterministic first-call states under flat
+  (`r`) or decomposed (`MarketAssumptions`, `r_f + s`) discounting.
+- `extension_cliff.py` generalizes valuation to call horizons `0..N-1` (including
+  seasoned post-first-call valuation and `T+n` settlement/accrued conventions),
+  solves break-even reset and refinancing-spread thresholds, computes central-difference
+  Greeks (`DV01`, `CS01`, `Reset-DV01`, `Net Rate DV01`, `Yield-to-Call`), and
+  evaluates 2D sensitivity surfaces.
+
+### `at1radar.envelope`
+
+Versioned `ResultEnvelope` dataclass carrying `schema_version`, `model_version`,
+`kind`, `as_of_date`, `source` provenance, `units`, `assumptions`, and `payload`
+for auditable JSON export.
 
 ### `at1radar.stress`
 
@@ -116,14 +127,15 @@ delivery order.
 ## Testing strategy
 
 Unit tests in `tests/unit` use fixed dates and deterministic fixtures. They
-cover domain validation, schedule boundary cases, day-count rules, pricing
-reconciliation, stress attribution reconciliation, evidence-pack replay, loader
-failures, CLI behavior, and Streamlit `AppTest` smoke checks. Repository YAML
-is used by end-to-end CLI and UI tests.
+cover domain validation (including the real-instrument provenance gate),
+schedule boundary cases, day-count rules, independent analytical golden
+valuation fixtures across `ACT_365`/`ACT_ACT`/`THIRTY_360`, extension-cliff
+ladders, call economics, Greeks, 2D surfaces, stress attribution reconciliation,
+evidence-pack replay, loader failures, CLI behavior, and Streamlit `AppTest`
+smoke checks.
 
-CI runs formatting, linting, mypy, and pytest with an 80% package coverage
-floor. One explicit verification gap remains for future milestones: adding an
-independent external valuation oracle for golden reference checks.
+CI runs formatting, linting, mypy, pytest with an 80% package coverage floor,
+and `uv build`.
 
 ## Related documentation
 

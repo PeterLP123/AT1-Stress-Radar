@@ -70,11 +70,22 @@ class LossAbsorptionType(StrEnum):
     EQUITY_CONVERSION = "equity_conversion"
 
 
+class TriggerBasis(StrEnum):
+    """Prudential consolidation scope referenced by a contractual CET1 trigger."""
+
+    CONSOLIDATED = "consolidated"
+    SOLO = "solo"
+    SUB_CONSOLIDATED = "sub_consolidated"
+    DUAL = "dual"
+
+
 class AT1Instrument(BaseModel):
     """Contractual terms of a single fixed-to-reset perpetual AT1 instrument.
 
     All fields are required unless explicitly optional; missing required
-    fields are a validation error, never silently defaulted.
+    fields are a validation error, never silently defaulted. Non-synthetic
+    (real) instruments must additionally supply an ISIN, source URL, SHA-256
+    source hash, and explicit trigger basis.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
@@ -83,7 +94,7 @@ class AT1Instrument(BaseModel):
     isin: str | None = Field(
         default=None,
         pattern=r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$",
-        description="Optional ISIN; synthetic instruments usually have none.",
+        description="ISIN; required for non-synthetic instruments, optional for synthetic.",
     )
     issuer_id: str = Field(min_length=1)
     issuer_name: str = Field(min_length=1)
@@ -109,12 +120,26 @@ class AT1Instrument(BaseModel):
     contractual_cet1_trigger: float = Field(
         gt=0, lt=1, description="CET1 trigger ratio as a decimal, e.g. 0.05125."
     )
+    trigger_basis: TriggerBasis | None = Field(
+        default=None,
+        description="Prudential consolidation scope of the CET1 trigger; required if real.",
+    )
     loss_absorption_type: LossAbsorptionType
     coupon_discretion: bool = Field(
         description="Whether coupons are fully discretionary (true for real AT1s)."
     )
     governing_law: str = Field(min_length=1)
     terms_source: str = Field(min_length=1, description="Where the terms were taken from.")
+    terms_source_url: str | None = Field(
+        default=None,
+        pattern=r"^https?://\S+$",
+        description="Authoritative source URL; required for non-synthetic instruments.",
+    )
+    terms_source_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        description="Lowercase SHA-256 hex digest of the source document; required if real.",
+    )
     terms_verified_date: date
     is_synthetic: bool = Field(
         description="Must be explicitly true for synthetic (fictional) instruments."
@@ -144,6 +169,26 @@ class AT1Instrument(BaseModel):
                 f"({self.subsequent_call_frequency_months}) must be a multiple of the "
                 f"{coupon_months}-month coupon period"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_real_instrument_provenance(self) -> AT1Instrument:
+        if not self.is_synthetic:
+            missing = [
+                field_name
+                for field_name in (
+                    "isin",
+                    "terms_source_url",
+                    "terms_source_sha256",
+                    "trigger_basis",
+                )
+                if getattr(self, field_name) is None
+            ]
+            if missing:
+                raise ValueError(
+                    "non-synthetic instruments require verified provenance fields: "
+                    f"missing {', '.join(missing)}"
+                )
         return self
 
     @property

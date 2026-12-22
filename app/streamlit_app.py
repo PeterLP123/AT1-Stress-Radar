@@ -1,7 +1,8 @@
 """Interactive Streamlit workbench for AT1 Stress Radar.
 
-All domain, pricing, and stress calculations live in the ``at1radar`` package;
-this module wires user inputs to package functions and renders the results.
+All domain, pricing, extension-cliff, and stress calculations live in the
+``at1radar`` package; this module wires user inputs to package functions and
+renders the results.
 
 Run from the repository root with::
 
@@ -21,6 +22,13 @@ from at1radar.data.instrument_loader import InstrumentLoadError, load_instrument
 from at1radar.data.scenario_loader import ScenarioLoadError, load_scenarios
 from at1radar.domain.instruments import AT1Instrument
 from at1radar.domain.scenarios import CallState
+from at1radar.pricing.extension_cliff import (
+    ExtensionLadderResult,
+    SensitivityAxis,
+    SensitivitySurface,
+    build_extension_ladder,
+    compute_sensitivity_surface,
+)
 from at1radar.pricing.state_pricing import (
     MarketAssumptions,
     StateValuationResult,
@@ -41,6 +49,7 @@ DEFAULT_VALUATION_DATE = date(2026, 6, 30)
 
 _TERMS_ROWS: list[tuple[str, str]] = [
     ("Instrument ID", "instrument_id"),
+    ("ISIN", "isin"),
     ("Issuer", "issuer_name"),
     ("Currency", "currency"),
     ("Issue date", "issue_date"),
@@ -53,6 +62,7 @@ _TERMS_ROWS: list[tuple[str, str]] = [
     ("Reset benchmark", "reset_benchmark"),
     ("Reset margin (bps)", "reset_margin_bps"),
     ("CET1 trigger", "contractual_cet1_trigger"),
+    ("Trigger basis", "trigger_basis"),
     ("Loss absorption", "loss_absorption_type"),
     ("Coupon discretion", "coupon_discretion"),
     ("Governing law", "governing_law"),
@@ -64,7 +74,9 @@ def _terms_table(instrument: AT1Instrument) -> dict[str, str]:
     formatted: dict[str, str] = {}
     for label, field in _TERMS_ROWS:
         value = getattr(instrument, field)
-        if field in ("current_coupon_rate", "contractual_cet1_trigger"):
+        if value is None:
+            formatted[label] = "—"
+        elif field in ("current_coupon_rate", "contractual_cet1_trigger"):
             formatted[label] = f"{value:.4%}"
         elif field == "notional":
             formatted[label] = f"{value:,.0f}"
@@ -127,7 +139,6 @@ def _waterfall_records(result: StressTestResult) -> list[dict[str, Any]]:
 def _waterfall_vega_spec(records: list[dict[str, Any]], currency: str) -> dict[str, Any]:
     """Build a Vega-Lite specification for the scenario attribution waterfall."""
     all_values = [float(r["start"]) for r in records] + [float(r["end"]) for r in records]
-    # Zoom the y-axis cleanly around the price path while showing total bars meaningfully.
     non_zero_ends = [float(r["end"]) for r in records]
     y_min = max(0.0, min(non_zero_ends) - 5.0)
     y_max = max(all_values) + 3.0
@@ -178,6 +189,250 @@ def _waterfall_vega_spec(records: list[dict[str, Any]], currency: str) -> dict[s
         },
         "height": 340,
     }
+
+
+def _extension_cliff_vega_spec(ladder: ExtensionLadderResult) -> dict[str, Any]:
+    """Build a Vega-Lite line+point chart showing dirty and clean price across call horizons."""
+    rows: list[dict[str, Any]] = []
+    for h in ladder.horizons:
+        label = f"H{h.horizon} ({h.call_date.isoformat()})"
+        rows.append(
+            {
+                "horizon_label": label,
+                "order": h.horizon,
+                "series": "Dirty price (%)",
+                "price_pct": round(h.dirty_price_pct, 4),
+                "cum_ext_pts": round(h.cumulative_extension_pts, 4),
+            }
+        )
+        rows.append(
+            {
+                "horizon_label": label,
+                "order": h.horizon,
+                "series": "Clean price (%)",
+                "price_pct": round(h.clean_price_pct, 4),
+                "cum_ext_pts": round(h.cumulative_extension_pts, 4),
+            }
+        )
+
+    prices = [float(r["price_pct"]) for r in rows]
+    y_min = max(0.0, min(prices) - 2.0)
+    y_max = max(prices) + 2.0
+
+    return {
+        "data": {"values": rows},
+        "mark": {"type": "line", "point": {"size": 70}, "strokeWidth": 2.5},
+        "encoding": {
+            "x": {
+                "field": "horizon_label",
+                "type": "nominal",
+                "sort": {"field": "order", "op": "min"},
+                "axis": {"title": "Call horizon", "labelAngle": -15},
+            },
+            "y": {
+                "field": "price_pct",
+                "type": "quantitative",
+                "scale": {"domain": [round(y_min, 2), round(y_max, 2)]},
+                "axis": {"title": "Model price (% of notional)"},
+            },
+            "color": {
+                "field": "series",
+                "type": "nominal",
+                "scale": {
+                    "domain": ["Dirty price (%)", "Clean price (%)"],
+                    "range": ["#1d4ed8", "#0f766e"],
+                },
+                "legend": {"title": "Price basis"},
+            },
+            "tooltip": [
+                {"field": "horizon_label", "type": "nominal", "title": "Call horizon"},
+                {"field": "series", "type": "nominal", "title": "Basis"},
+                {
+                    "field": "price_pct",
+                    "type": "quantitative",
+                    "title": "Price (%)",
+                    "format": ".3f",
+                },
+                {
+                    "field": "cum_ext_pts",
+                    "type": "quantitative",
+                    "title": "Cum. ext (pts)",
+                    "format": "+.3f",
+                },
+            ],
+        },
+        "height": 320,
+    }
+
+
+def _heatmap_vega_spec(
+    surface: SensitivitySurface,
+    metric_field: str,
+    metric_title: str,
+) -> dict[str, Any]:
+    """Build a Vega-Lite 2D heatmap for a SensitivitySurface."""
+    records: list[dict[str, Any]] = []
+    for row in surface.table.to_dict(orient="records"):
+        records.append(
+            {
+                "x_label": f"{float(row['x_value']) * 100:.2f}%",
+                "y_label": f"{float(row['y_value']) * 100:.2f}%",
+                "x_order": float(row["x_value"]),
+                "y_order": float(row["y_value"]),
+                "value": round(float(row[metric_field]), 3),
+            }
+        )
+
+    scheme = "redyellowgreen" if metric_field == "extension_impact_pts" else "blues"
+    return {
+        "data": {"values": records},
+        "mark": {"type": "rect", "stroke": "#ffffff", "strokeWidth": 1},
+        "encoding": {
+            "x": {
+                "field": "x_label",
+                "type": "ordinal",
+                "sort": {"field": "x_order", "op": "min"},
+                "axis": {"title": surface.x_axis.value.replace("_", " ").title()},
+            },
+            "y": {
+                "field": "y_label",
+                "type": "ordinal",
+                "sort": {"field": "y_order", "op": "max"},
+                "axis": {"title": surface.y_axis.value.replace("_", " ").title()},
+            },
+            "color": {
+                "field": "value",
+                "type": "quantitative",
+                "scale": {"scheme": scheme},
+                "legend": {"title": metric_title},
+            },
+            "tooltip": [
+                {"field": "x_label", "type": "nominal", "title": surface.x_axis.value},
+                {"field": "y_label", "type": "nominal", "title": surface.y_axis.value},
+                {"field": "value", "type": "quantitative", "title": metric_title, "format": ".3f"},
+            ],
+        },
+        "height": 300,
+    }
+
+
+def _render_extension_cliff_tab(
+    instrument: AT1Instrument,
+    market: MarketAssumptions,
+    ladder: ExtensionLadderResult,
+) -> None:
+    ccy = instrument.currency.value
+    h0 = ladder.horizons[0]
+
+    st.subheader("Extension-cliff ladder & call economics")
+    st.caption(
+        f"Settlement: {ladder.settlement_date} (T+{ladder.settlement_days}) | "
+        f"Next call (H0): {h0.call_date} | "
+        f"Seasoned post-first-call: {ladder.settlement_date >= instrument.first_call_date}"
+    )
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(
+        f"H0 Clean price ({h0.call_date})",
+        f"{h0.clean_price_pct:.3f}%",
+        help=(
+            f"Dirty {h0.dirty_price_pct:.3f}% | Accrued {h0.accrued_pct:.3f}% "
+            f"({h0.accrued_interest:,.2f} {ccy})"
+        ),
+    )
+    if ladder.call_economics is not None:
+        econ = ladder.call_economics
+        c2.metric(
+            "H0 → H1 extension impact",
+            f"{econ.extension_pts_impact:+.3f} pts",
+            help=f"PV diff {econ.extension_pv_impact:+,.2f} {ccy}",
+        )
+        c3.metric(
+            "Break-even reset benchmark",
+            f"{econ.break_even_reset_benchmark_rate:.3%}",
+            delta=f"{econ.reset_rate_gap_bps:+.1f} bps vs current",
+            help="Reset benchmark rate at which extending to H1 equals calling at H0.",
+        )
+        c4.metric(
+            "Refinancing spread threshold",
+            f"{econ.refinancing_spread_threshold_bps:.1f} bps",
+            delta=f"{econ.spread_vs_threshold_bps:+.1f} bps current vs threshold",
+            help=(
+                "Credit spread above which extension lowers model PV (contractual reset margin "
+                f"{econ.contractual_reset_margin_bps:.1f} bps)."
+            ),
+        )
+    else:
+        c2.metric("Dirty price (H0)", f"{h0.dirty_price_pct:.3f}%")
+        c3.metric("Accrued interest", f"{h0.accrued_pct:.3f}%")
+        c4.metric("Cash flows (H0)", str(h0.num_cashflows))
+
+    st.vega_lite_chart(_extension_cliff_vega_spec(ladder), width="stretch")
+
+    summary_df = ladder.to_dataframe()
+    st.dataframe(summary_df, hide_index=True, width="stretch")
+
+    st.download_button(
+        "Download versioned ResultEnvelope JSON",
+        data=ladder.to_envelope().to_json(),
+        file_name=f"{instrument.instrument_id}_extension_ladder.json",
+        mime="application/json",
+    )
+
+    st.subheader("2D sensitivity surface")
+    col_axes, col_metric = st.columns(2)
+    surface_pair = col_axes.selectbox(
+        "Surface axes",
+        [
+            "Credit spread vs Reset benchmark",
+            "Credit spread vs Risk-free rate",
+        ],
+    )
+    metric_choice = col_metric.selectbox(
+        "Surface metric",
+        [
+            ("extension_impact_pts", "Extension impact H0→H1 (pts)"),
+            ("clean_price_pct", "Clean price at H1 (%)"),
+            ("dirty_price_pct", "Dirty price at H1 (%)"),
+        ],
+        format_func=lambda item: item[1],
+    )
+
+    cs_grid = [
+        max(0.005, market.credit_spread + delta) for delta in (-0.02, -0.01, 0.0, 0.01, 0.02)
+    ]
+    if surface_pair.endswith("Reset benchmark"):
+        y_axis = SensitivityAxis.RESET_BENCHMARK_RATE
+        y_grid = [
+            market.assumed_reset_benchmark_rate + delta
+            for delta in (-0.015, -0.0075, 0.0, 0.0075, 0.015)
+        ]
+    else:
+        y_axis = SensitivityAxis.RISK_FREE_RATE
+        y_grid = [market.risk_free_rate + delta for delta in (-0.015, -0.0075, 0.0, 0.0075, 0.015)]
+
+    surface = compute_sensitivity_surface(
+        instrument=instrument,
+        market=market,
+        x_axis=SensitivityAxis.CREDIT_SPREAD,
+        y_axis=y_axis,
+        x_values=cs_grid,
+        y_values=y_grid,
+        horizon=min(1, len(ladder.horizons) - 1),
+        settlement_days=ladder.settlement_days,
+    )
+    st.vega_lite_chart(
+        _heatmap_vega_spec(surface, metric_choice[0], metric_choice[1]),
+        width="stretch",
+    )
+
+    with st.expander("Inspect cash flows by call horizon"):
+        selected_h = st.selectbox(
+            "Horizon",
+            [h.horizon for h in ladder.horizons],
+            format_func=lambda idx: f"H{idx} — {ladder.horizons[idx].call_date}",
+        )
+        st.dataframe(ladder.horizons[selected_h].cashflows, hide_index=True, width="stretch")
 
 
 def _render_state_comparison(
@@ -279,7 +534,7 @@ def _render_stress_tab(
             f"- **{shock.name}** (`{shock.value:+.4f}`): {shock.note}"
             for shock in stress_result.informational_shocks
         ]
-        st.info("Informational scenario shocks (not applied in v0.2):\n" + "\n".join(lines))
+        st.info("Informational scenario shocks (not applied in v0.2/v0.3):\n" + "\n".join(lines))
 
     st.subheader("Evidence-pack export")
     dl_json, dl_attr, dl_cf = st.columns(3)
@@ -319,9 +574,9 @@ def main() -> None:
     st.set_page_config(page_title="AT1 Stress Radar", layout="wide")
     st.title("AT1 Stress Radar")
     st.warning(
-        "**Research prototype (v0.2).** All instrument data is synthetic and the valuation "
+        "**Research prototype (v0.3).** All bundled instrument data is synthetic and the valuation "
         "model is deliberately simplified (flat risk-free + credit spread, constant reset "
-        "benchmark, deterministic call states). Outputs are research illustrations, "
+        "benchmark, deterministic call horizons). Outputs are research illustrations, "
         "not investment recommendations, fair values, or executable prices."
     )
 
@@ -348,7 +603,27 @@ def main() -> None:
             "Valuation date",
             value=DEFAULT_VALUATION_DATE,
             min_value=instrument.issue_date,
-            help="Must be before the instrument's first call date.",
+            help="Extension Cliff supports seasoned dates on or after first call.",
+        )
+        settlement_days = int(
+            st.number_input(
+                "Settlement days (T+n)",
+                min_value=0,
+                max_value=5,
+                value=0,
+                step=1,
+                help="Calendar-day settlement offset for clean/dirty accrued pricing.",
+            )
+        )
+        num_horizons = int(
+            st.number_input(
+                "Call horizons (0..N-1)",
+                min_value=2,
+                max_value=10,
+                value=5,
+                step=1,
+                help="Number of upcoming call horizons included in the extension ladder.",
+            )
         )
 
         discount_mode = st.radio(
@@ -420,37 +695,73 @@ def main() -> None:
             credit_spread=credit_spread,
             assumed_reset_benchmark_rate=assumed_reset_rate,
         )
-        if discount_mode.startswith("Decomposed"):
-            state_results = value_both_states_from_market(instrument=instrument, market=market)
-        else:
-            state_results = value_both_states(
-                instrument=instrument,
-                valuation_date=valuation_date,
-                flat_discount_rate=flat_discount_rate,
-                assumed_reset_benchmark_rate=assumed_reset_rate,
-            )
-        stress_result = run_stress_scenario(
+        ladder = build_extension_ladder(
             instrument=instrument,
-            scenario=scenario,
             market=market,
-            base_call_state=base_call_state,
+            num_horizons=num_horizons,
+            settlement_days=settlement_days,
         )
     except ValueError as exc:
         st.error(f"Cannot value instrument with these inputs: {exc}")
         return
 
-    tab_stress, tab_states, tab_terms = st.tabs(
-        ["Stress & Attribution", "Called vs Extended", "Contractual Terms"]
-    )
-    with tab_stress:
-        if not discount_mode.startswith("Decomposed"):
-            st.caption(
-                f"Stress engine uses decomposed base rates: risk-free {risk_free_rate:.4%} + "
-                f"implied spread {credit_spread:.4%} = {flat_discount_rate:.4%}."
+    is_pre_first_call = valuation_date < instrument.first_call_date
+    state_results: dict[CallState, StateValuationResult] | None = None
+    stress_result: StressTestResult | None = None
+    if is_pre_first_call:
+        try:
+            if discount_mode.startswith("Decomposed"):
+                state_results = value_both_states_from_market(instrument=instrument, market=market)
+            else:
+                state_results = value_both_states(
+                    instrument=instrument,
+                    valuation_date=valuation_date,
+                    flat_discount_rate=flat_discount_rate,
+                    assumed_reset_benchmark_rate=assumed_reset_rate,
+                )
+            stress_result = run_stress_scenario(
+                instrument=instrument,
+                scenario=scenario,
+                market=market,
+                base_call_state=base_call_state,
             )
-        _render_stress_tab(instrument, stress_result)
+        except ValueError as exc:
+            st.error(f"Cannot run two-state stress valuation with these inputs: {exc}")
+            return
+
+    tab_cliff, tab_stress, tab_states, tab_terms = st.tabs(
+        [
+            "Extension Cliff & Surfaces",
+            "Stress & Attribution",
+            "Called vs Extended",
+            "Contractual Terms",
+        ]
+    )
+    with tab_cliff:
+        _render_extension_cliff_tab(instrument, market, ladder)
+    with tab_stress:
+        if stress_result is None:
+            st.info(
+                "Two-state first-call stress scenarios apply only before the instrument's "
+                f"first call date ({instrument.first_call_date}). Use the Extension Cliff tab "
+                "for seasoned post-first-call analysis."
+            )
+        else:
+            if not discount_mode.startswith("Decomposed"):
+                st.caption(
+                    f"Stress engine uses decomposed base rates: risk-free {risk_free_rate:.4%} + "
+                    f"implied spread {credit_spread:.4%} = {flat_discount_rate:.4%}."
+                )
+            _render_stress_tab(instrument, stress_result)
     with tab_states:
-        _render_state_comparison(instrument, state_results)
+        if state_results is None:
+            st.info(
+                "Called-at-first-call vs. one-extension comparison applies before the first call "
+                f"date ({instrument.first_call_date}). Use the Extension Cliff tab for seasoned "
+                "dates."
+            )
+        else:
+            _render_state_comparison(instrument, state_results)
     with tab_terms:
         st.subheader("Contractual terms")
         st.table(_terms_table(instrument))

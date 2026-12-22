@@ -27,6 +27,7 @@ __all__ = [
     "SCHEDULE_COLUMNS",
     "ScheduleError",
     "add_months",
+    "compute_accrued_interest",
     "generate_coupon_schedule",
     "year_fraction",
 ]
@@ -163,3 +164,54 @@ def generate_coupon_schedule(
             }
         )
     return pd.DataFrame(rows, columns=SCHEDULE_COLUMNS)
+
+
+def compute_accrued_interest(
+    instrument: AT1Instrument,
+    settlement_date: date,
+    assumed_reset_benchmark_rate: float,
+) -> tuple[float, float, date, date]:
+    """Compute accrued coupon interest as of ``settlement_date``.
+
+    Walks the issue-anchored coupon schedule to locate the active accrual period
+    ``[period_start, period_end)`` containing ``settlement_date``. On the issue
+    date or any exact coupon payment date (``settlement_date == period_start``),
+    accrued interest is ``0.0``.
+
+    Returns
+    -------
+    tuple[float, float, date, date]
+        ``(accrued_interest, accrued_year_fraction, period_start, period_end)``.
+    """
+    if settlement_date < instrument.issue_date:
+        raise ScheduleError(
+            f"settlement_date ({settlement_date}) must be on or after issue_date "
+            f"({instrument.issue_date})"
+        )
+    if not isfinite(assumed_reset_benchmark_rate):
+        raise ScheduleError(
+            f"assumed_reset_benchmark_rate must be finite, got {assumed_reset_benchmark_rate}"
+        )
+
+    step = instrument.coupon_frequency.months_per_period
+    period_start = instrument.issue_date
+    k = 1
+    while (period_end := add_months(instrument.issue_date, k * step)) <= settlement_date:
+        period_start = period_end
+        k += 1
+
+    if settlement_date == period_start:
+        return 0.0, 0.0, period_start, period_end
+
+    is_post_reset = period_start >= instrument.first_call_date
+    coupon_rate = (
+        assumed_reset_benchmark_rate + instrument.reset_margin
+        if is_post_reset
+        else instrument.current_coupon_rate
+    )
+    if not isfinite(coupon_rate):
+        raise ScheduleError(f"active coupon rate must be finite, got {coupon_rate}")
+
+    accrued_fraction = year_fraction(period_start, settlement_date, instrument.day_count)
+    accrued_interest = instrument.notional * coupon_rate * accrued_fraction
+    return accrued_interest, accrued_fraction, period_start, period_end

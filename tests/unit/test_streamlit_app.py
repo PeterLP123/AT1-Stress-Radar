@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from streamlit.testing.v1 import AppTest
 
 from tests.conftest import REPO_ROOT
@@ -13,7 +15,7 @@ def test_streamlit_app_renders_default_view() -> None:
     at = AppTest.from_file(APP_PATH, default_timeout=15)
     at.run()
     assert not at.exception
-    assert len(at.metric) >= 6
+    assert len(at.metric) >= 10
 
 
 def test_streamlit_app_runs_forced_extension_and_flat_mode() -> None:
@@ -31,3 +33,14 @@ def test_streamlit_app_runs_forced_extension_and_flat_mode() -> None:
     mode_radio = at.sidebar.radio[0]
     mode_radio.set_value("Flat rate (v0.1 comparison)").run()
     assert not at.exception
+
+
+def test_streamlit_app_handles_seasoned_post_first_call_date() -> None:
+    at = AppTest.from_file(APP_PATH, default_timeout=15)
+    at.run()
+    assert not at.exception
+
+    # Move valuation date past Alpha's first call date (2027-03-15).
+    at.sidebar.date_input[0].set_value(date(2028, 6, 1)).run()
+    assert not at.exception
+    assert any("Extension Cliff tab" in info.value for info in at.info)

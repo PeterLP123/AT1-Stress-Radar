@@ -29,12 +29,15 @@ validation rather than being defaulted.
 | `reset_benchmark` | str | non-empty | Name of the reset benchmark, e.g. `EUR_MID_SWAP_5Y`. Descriptive only for now. |
 | `reset_margin_bps` | float | 0–2000 | Contractual reset margin in **basis points**; converted as `bps / 10_000`. |
 | `contractual_cet1_trigger` | float | 0 < x < 1 | CET1 trigger ratio as a decimal (`0.05125` = 5.125%). Recorded, not yet modelled. |
+| `trigger_basis` | enum or null | optional if synthetic; required if real (`consolidated`, `solo`, `sub_consolidated`, `dual`) | Prudential consolidation scope of the contractual CET1 trigger. |
 | `loss_absorption_type` | enum | `temporary_write_down`, `permanent_write_down`, `equity_conversion` | Loss-absorption mechanism at the trigger. Recorded, not yet modelled. |
 | `coupon_discretion` | bool | — | Whether coupons are fully discretionary (true for real AT1s). Recorded, not yet modelled. |
 | `governing_law` | str | non-empty | Governing law of the terms. |
-| `terms_source` | str | non-empty | Provenance of the terms data. |
+| `terms_source` | str | non-empty | Provenance description of the terms data. |
+| `terms_source_url` | str or null | optional if synthetic; required `http(s)://` URL if real | Authoritative source URL for real instrument terms. |
+| `terms_source_sha256` | str or null | optional if synthetic; required 64-hex SHA-256 if real | Lowercase SHA-256 digest of the verified terms source. |
 | `terms_verified_date` | date | — | When the terms were last checked against the source. |
-| `is_synthetic` | bool | must be explicitly present | `true` for fictional instruments. Synthetic files must set this explicitly. |
+| `is_synthetic` | bool | must be explicitly present | `true` for fictional instruments; `false` enforces verified provenance (`isin`, `terms_source_url`, `terms_source_sha256`, `trigger_basis`). |
 
 ## Scenario fields (`data/scenarios/*.yaml`)
 

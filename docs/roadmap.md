@@ -9,8 +9,8 @@ describes the intended product direction as of 15 July 2026.
 flowchart LR
     M0(["v0.1<br/>Transparent state pricer<br/>COMPLETE"])
     M1(["v0.2<br/>Stress engine<br/>COMPLETE"])
-    M2["v0.3<br/>Extension-cliff workbench<br/>NEXT"]
-    M3["v0.4<br/>Contract-to-capital radar"]
+    M2(["v0.3<br/>Extension-cliff workbench<br/>ENGINE COMPLETE"])
+    M3["v0.4<br/>Contract-to-capital radar<br/>NEXT"]
     M4["v0.5<br/>Portfolio and lifecycle radar"]
     M5(["v1.0<br/>Validated research release"])
     H["Continuous hardening<br/>tests · CI · provenance · revisions"]
@@ -25,8 +25,8 @@ flowchart LR
 |---|---|---|---|
 | ✅ `v0.1` | Transparent state pricer | Compare first-call and one-extension values | Delivered and regression-tested |
 | ✅ `v0.2` | Scenario engine | Explain the value change from each shock | Delivered; repricing, attribution, and evidence-pack replay reconcile |
-| → `v0.3` | Extension-cliff workbench | See value and call economics across future call dates | Call ladder reconciles to cash flows |
-| ○ `v0.4` | Contract-to-capital radar | Link verified terms to official issuer capital data | Every threshold has a reconciled entity basis |
+| ✅ `v0.3` | Extension-cliff workbench | See value, call economics, Greeks, and surfaces across future call dates | Engine, golden fixtures, `ResultEnvelope`, and real-instrument provenance gate delivered (hand-verified EU issuer pilot remains before `v0.4` live disclosures) |
+| → `v0.4` | Contract-to-capital radar | Link verified terms to official issuer capital data | Every threshold has a reconciled entity basis |
 | ○ `v0.5` | Portfolio and lifecycle radar | Rank exposures and see what changed | Portfolio and source-diff evidence packs reconcile |
 | ○ `v1.0` | Validated research release | Use an independently checked research tool | Golden references, historical evaluation, and data rights pass |
 

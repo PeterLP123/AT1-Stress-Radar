@@ -311,3 +311,91 @@ def test_stress_unknown_instrument_or_scenario_fails(
     )
     assert exit_scen == 1
     assert "unknown scenario" in capsys.readouterr().err
+
+
+def test_ladder_command_pre_call_seasoned_and_export(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    envelope_out = tmp_path / "ladder_envelope.json"
+    exit_pre = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "ladder",
+            "--instrument",
+            "synthetic-alpha",
+            "--valuation-date",
+            "2025-06-30",
+            "--risk-free-rate",
+            "0.03",
+            "--credit-spread",
+            "0.05",
+            "--reset-rate",
+            "0.03",
+            "--horizons",
+            "4",
+            "--settlement-days",
+            "2",
+            "--export-json",
+            str(envelope_out),
+        ]
+    )
+    out_pre = capsys.readouterr().out
+    assert exit_pre == 0
+    assert "extension ladder" in out_pre
+    assert "Break-even reset benchmark" in out_pre
+    assert "Refinancing spread threshold" in out_pre
+    assert "T+2" in out_pre
+    assert envelope_out.is_file()
+
+    envelope = json.loads(envelope_out.read_text(encoding="utf-8"))
+    assert envelope["kind"] == "extension_ladder"
+    assert len(envelope["payload"]["horizons"]) == 4
+
+    # Seasoned post-first-call valuation works cleanly.
+    exit_seasoned = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "ladder",
+            "--instrument",
+            "synthetic-alpha",
+            "--valuation-date",
+            "2028-06-01",
+            "--risk-free-rate",
+            "0.03",
+            "--credit-spread",
+            "0.05",
+            "--reset-rate",
+            "0.03",
+            "--horizons",
+            "3",
+        ]
+    )
+    out_seasoned = capsys.readouterr().out
+    assert exit_seasoned == 0
+    assert "2032-03-15" in out_seasoned
+
+
+def test_ladder_unknown_instrument_fails(capsys: pytest.CaptureFixture[str]) -> None:
+    exit_code = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "ladder",
+            "--instrument",
+            "missing-bond",
+            "--valuation-date",
+            "2025-06-30",
+            "--risk-free-rate",
+            "0.03",
+            "--credit-spread",
+            "0.05",
+            "--reset-rate",
+            "0.03",
+        ]
+    )
+    assert exit_code == 1
+    assert "unknown instrument" in capsys.readouterr().err
