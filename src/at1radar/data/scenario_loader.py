@@ -1,8 +1,7 @@
 """Load and validate scenario definitions from YAML files.
 
-Scenario files hold a top-level ``scenarios`` list. The scenario schema is a
-placeholder for a future decomposition engine; see
-``at1radar.domain.scenarios``.
+Scenario files hold a top-level ``scenarios`` list validated against
+``at1radar.domain.scenarios.Scenario`` and consumed by ``at1radar.stress``.
 """
 
 from __future__ import annotations

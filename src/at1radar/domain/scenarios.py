@@ -1,17 +1,16 @@
 """Typed domain model for stress scenarios.
 
-The scenario fields defined here are **placeholders for a future decomposition
-engine**. The current application only validates the scenario file format so
-that later work has a stable schema to build on; it does not yet apply the
-shocks to a valuation.
+Scenario definitions are validated here and applied by ``at1radar.stress``
+above the domain layer.
 
 Conventions
 -----------
-- All ``*_shock_bps`` fields are basis points and are intended to be converted
-  downstream with ``bps / 10_000``.
+- All ``*_shock_bps`` fields are basis points and are converted downstream with
+  ``bps / 10_000``.
 - ``issuer_equity_shock`` and ``cet1_ratio_shock`` are decimals: ``-0.30``
   means the issuer's equity falls 30%; ``-0.02`` means the CET1 ratio falls by
-  2 percentage points.
+  2 percentage points. In ``v0.2`` these two fields are carried as
+  informational context until an as-of-dated issuer capital state exists.
 """
 
 from __future__ import annotations
@@ -29,10 +28,10 @@ class CallState(StrEnum):
 
 
 class Scenario(BaseModel):
-    """A single named stress scenario (placeholder schema).
+    """A single named stress scenario.
 
-    ``call_assumption`` is a deterministic call state for now; a future
-    version may replace it with a call probability.
+    ``call_assumption`` is a deterministic call state; a future version may
+    extend this to call horizons or probabilities.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)

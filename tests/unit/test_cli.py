@@ -115,3 +115,199 @@ def test_validate_missing_dir_fails(tmp_path: Path, capsys: pytest.CaptureFixtur
     captured = capsys.readouterr()
     assert exit_code == 1
     assert "error:" in captured.err
+
+
+def test_list_scenarios(capsys: pytest.CaptureFixture[str]) -> None:
+    exit_code = main(["list-scenarios", "--scenarios-file", SCENARIOS_FILE])
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "base_case" in captured.out
+    assert "forced_extension" in captured.out
+
+
+def test_price_decomposed_matches_flat(capsys: pytest.CaptureFixture[str]) -> None:
+    exit_flat = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "price",
+            "--instrument",
+            "synthetic-alpha",
+            "--valuation-date",
+            "2025-06-30",
+            "--discount-rate",
+            "0.08",
+            "--reset-rate",
+            "0.03",
+        ]
+    )
+    flat_out = capsys.readouterr().out
+    exit_split = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "price",
+            "--instrument",
+            "synthetic-alpha",
+            "--valuation-date",
+            "2025-06-30",
+            "--risk-free-rate",
+            "0.03",
+            "--credit-spread",
+            "0.05",
+            "--reset-rate",
+            "0.03",
+        ]
+    )
+    split_out = capsys.readouterr().out
+    assert exit_flat == 0
+    assert exit_split == 0
+    assert "risk-free 3.0000% + credit spread 5.0000% = 8.0000%" in split_out
+    # Final two valuation lines match identically.
+    assert flat_out.splitlines()[-2:] == split_out.splitlines()[-2:]
+
+
+def test_price_conflicting_or_missing_rate_flags_fail(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    exit_both = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "price",
+            "--instrument",
+            "synthetic-alpha",
+            "--valuation-date",
+            "2025-06-30",
+            "--discount-rate",
+            "0.08",
+            "--risk-free-rate",
+            "0.03",
+            "--reset-rate",
+            "0.03",
+        ]
+    )
+    assert exit_both == 1
+    assert "not both" in capsys.readouterr().err
+
+    exit_none = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "price",
+            "--instrument",
+            "synthetic-alpha",
+            "--valuation-date",
+            "2025-06-30",
+            "--reset-rate",
+            "0.03",
+        ]
+    )
+    assert exit_none == 1
+    assert "provide either" in capsys.readouterr().err
+
+
+def test_stress_command_and_exports(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import json
+
+    from at1radar.stress.export import reproduce_from_evidence_pack
+
+    json_out = tmp_path / "evidence.json"
+    csv_out = tmp_path / "attribution.csv"
+    cf_out = tmp_path / "cashflows.csv"
+
+    exit_code = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "stress",
+            "--instrument",
+            "synthetic-alpha",
+            "--scenario",
+            "forced_extension",
+            "--scenarios-file",
+            SCENARIOS_FILE,
+            "--valuation-date",
+            "2025-06-30",
+            "--risk-free-rate",
+            "0.03",
+            "--credit-spread",
+            "0.05",
+            "--reset-rate",
+            "0.03",
+            "--export-json",
+            str(json_out),
+            "--export-csv",
+            str(csv_out),
+            "--export-cashflows-csv",
+            str(cf_out),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "scenario 'forced_extension'" in captured.out
+    assert "Factor attribution" in captured.out
+    assert "Nonlinear cross-factor interaction" in captured.out
+    assert "Informational shocks" in captured.out
+    assert "issuer_equity_shock" in captured.out
+    assert json_out.is_file()
+    assert csv_out.is_file()
+    assert cf_out.is_file()
+
+    pack = json.loads(json_out.read_text(encoding="utf-8"))
+    replayed = reproduce_from_evidence_pack(pack)
+    assert replayed.stressed_valuation.present_value == pytest.approx(
+        pack["summary"]["stressed_present_value"], abs=1e-9
+    )
+
+
+def test_stress_unknown_instrument_or_scenario_fails(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    exit_inst = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "stress",
+            "--instrument",
+            "no-such-bond",
+            "--scenario",
+            "base_case",
+            "--scenarios-file",
+            SCENARIOS_FILE,
+            "--valuation-date",
+            "2025-06-30",
+            "--risk-free-rate",
+            "0.03",
+            "--credit-spread",
+            "0.05",
+            "--reset-rate",
+            "0.03",
+        ]
+    )
+    assert exit_inst == 1
+    assert "unknown instrument" in capsys.readouterr().err
+
+    exit_scen = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "stress",
+            "--instrument",
+            "synthetic-alpha",
+            "--scenario",
+            "no-such-scenario",
+            "--scenarios-file",
+            SCENARIOS_FILE,
+            "--valuation-date",
+            "2025-06-30",
+            "--risk-free-rate",
+            "0.03",
+            "--credit-spread",
+            "0.05",
+            "--reset-rate",
+            "0.03",
+        ]
+    )
+    assert exit_scen == 1
+    assert "unknown scenario" in capsys.readouterr().err

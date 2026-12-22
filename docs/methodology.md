@@ -1,7 +1,6 @@
 # Methodology
 
-This document describes the model implemented in version `0.1.0`. Scenario
-YAML is validated but does not affect pricing yet. The
+This document describes the model implemented in version `0.2.0`. The
 [roadmap](roadmap.md) separates planned methods from the calculations that
 exist today.
 
@@ -10,7 +9,8 @@ exist today.
 The model accepts a valuation date on or after issue and strictly before the
 first call date. It generates the remaining contractual coupons to an assumed
 terminal call date, repays notional at that date, and discounts every payment.
-The two supported terminal states are defined below.
+The stress engine applies named scenarios to decomposed market assumptions and
+decomposes the resulting value change across risk factors.
 
 ## Called versus extended states
 
@@ -47,25 +47,51 @@ issue. The prototype assumes:
 
 In reality the benchmark would be fixed at the reset observation date and
 future resets would follow the forward curve. A constant assumption keeps the
-first slice transparent and testable.
+model transparent and testable.
 
-## Flat discount-rate simplification
+## Discounting modes (flat and decomposed)
 
-All cash flows are discounted with a single flat annual rate `r`:
+All cash flows are discounted with an annual rate:
 
 ```
 DF(t) = (1 + r) ^ (-t),   t = actual days from valuation to payment / 365.25
 ```
 
-This collapses the risk-free curve, the credit spread, and any term structure
-into one number. Consequences:
+Two equivalent input modes are supported:
 
-- No curve shape: long and short cash flows are discounted at the same rate.
-- No separation of rates and credit: a "spread widening" and a "rate rise"
-  are indistinguishable to the model (the scenario schema already separates
-  them for future work).
-- The days/365.25 time measure is a deliberate simplification, independent of
-  each instrument's coupon day-count convention.
+- **Flat mode (`v0.1` compatibility):** a single annual rate `r`.
+- **Decomposed mode (`v0.2`):** explicit `risk_free_rate` ($r_f$) and
+  `credit_spread` ($s$), with effective annual discount rate $r = r_f + s$.
+
+When $r_f + s = r$, both modes produce identical present values. Splitting
+$r_f$ and $s$ allows scenarios to shock rates and credit spreads independently,
+while keeping term structure flat (no yield curve shape yet).
+
+## Scenario application and factor attribution
+
+Given base assumptions $(r_{f,0}, s_0, b_0, c_0)$ and a scenario with shocks
+$(\Delta r_f, \Delta s, \Delta b)$ (converted from basis points via
+$\text{bps} / 10\,000$) and target call state $c_1$:
+
+1. Direct revaluation yields $V_{\text{base}} = V(r_{f,0}, s_0, b_0, c_0)$ and
+   $V_{\text{stressed}} = V(r_{f,1}, s_1, b_1, c_1)$, with total change
+   $\Delta V = V_{\text{stressed}} - V_{\text{base}}$.
+2. Each modelled channel is evaluated **standalone** from the base state,
+   eliminating shock-ordering ambiguity:
+   - `risk_free_rate`: $\Delta_{rf} = V(r_{f,1}, s_0, b_0, c_0) - V_{\text{base}}$
+   - `credit_spread`: $\Delta_{cs} = V(r_{f,0}, s_1, b_0, c_0) - V_{\text{base}}$
+   - `reset_rate`: $\Delta_{reset} = V(r_{f,0}, s_0, b_1, c_0) - V_{\text{base}}$
+   - `call_state`: $\Delta_{call} = V(r_{f,0}, s_0, b_0, c_1) - V_{\text{base}}$
+3. Cross-factor convexity and duration-extension amplification are reported
+   explicitly:
+   - `interaction`: $\Delta_{\text{int}} = \Delta V - (\Delta_{rf} + \Delta_{cs} + \Delta_{reset} + \Delta_{call})$
+
+By construction, the standalone effects plus the interaction term reconcile to
+the direct stressed revaluation within floating-point precision.
+
+Scenario `issuer_equity_shock` and `cet1_ratio_shock` fields are preserved as
+informational context only and do **not** alter cash flows or discounting until
+an as-of-dated issuer capital state is modelled.
 
 ## Day-count and schedule simplifications
 

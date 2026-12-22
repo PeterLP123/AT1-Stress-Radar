@@ -10,7 +10,7 @@ the app.
 ```text
 instrument YAML --> defensive loader --> AT1Instrument
                                              |
-call state + valuation assumptions ---------+
+market assumptions + call state -------------+
                                              v
                                       state pricing
                                              |
@@ -20,12 +20,12 @@ call state + valuation assumptions ---------+
                                              v
                                   StateValuationResult --> CLI / Streamlit
 
-scenario YAML --> defensive loader --> Scenario --> validation output
-                                               (no pricing edge today)
+scenario YAML --> defensive loader --> Scenario ----+
+                                                    v
+AT1Instrument + MarketAssumptions -------------> stress engine --> StressTestResult
+                                                                     |--> CLI / Streamlit
+                                                                     |--> JSON / CSV export
 ```
-
-The scenario branch stops after validation in version `0.1.0`. No scenario
-shock reaches pricing yet.
 
 ## Package dependencies
 
@@ -35,12 +35,13 @@ Arrows point from a consumer to the package it depends on:
 data ------------------------> domain
 cashflows -------------------> domain
 pricing ---------------------> domain, cashflows
-cli -------------------------> domain, data, pricing
-app/streamlit_app.py --------> domain, data, pricing
+stress ----------------------> domain, pricing
+cli -------------------------> domain, data, pricing, stress
+app/streamlit_app.py --------> domain, data, pricing, stress
 ```
 
 Dependencies remain one-way. In particular, domain models never import file
-loaders, pricing code, or the user interfaces.
+loaders, pricing code, stress code, or the user interfaces.
 
 ### `at1radar.domain`
 
@@ -48,9 +49,8 @@ Frozen Pydantic models and controlled vocabularies only.
 
 - `instruments.py` defines `AT1Instrument`, currency, coupon frequency,
   day-count, and loss-absorption types.
-- `scenarios.py` defines the starting `Scenario` input contract and
-  `CallState`. `CallState` lives here because cash-flow valuation and future
-  scenario logic both need it.
+- `scenarios.py` defines `Scenario` and `CallState`. `CallState` lives here
+  because cash-flow valuation and scenario stress logic both need it.
 
 This layer validates structural and contractual invariants, including finite
 numbers, call dates aligned to the issue-anchored coupon schedule, and
@@ -73,22 +73,34 @@ conventions.
 ### `at1radar.pricing`
 
 Deterministic state valuation. It maps a `CallState` to a terminal date, asks
-`cashflows` for the schedule, discounts each payment with one flat annual
-rate, and returns a `StateValuationResult`. It has no file or UI concerns.
+`cashflows` for the schedule, discounts each payment with either a flat annual
+rate (`r`) or split risk-free rate plus credit spread (`MarketAssumptions`,
+`r_f + s`), and returns a `StateValuationResult`. It has no file or UI concerns.
+
+### `at1radar.stress`
+
+Deterministic scenario application, factor attribution, and evidence-pack export.
+
+- `engine.py` applies scenario basis-point shocks to `MarketAssumptions`,
+  computes base and stressed state valuations, decomposes total change into
+  order-independent standalone factor effects plus an explicit nonlinear
+  interaction term, and preserves equity/CET1 shocks as informational records.
+- `export.py` builds versioned JSON evidence packs, attribution and cash-flow
+  CSVs, and supports exact run replay via `reproduce_from_evidence_pack`.
 
 ### CLI and Streamlit
 
 `at1radar.cli` and `app/streamlit_app.py` are presentation adapters. They load
-inputs, call package functions, handle domain-friendly errors, and format the
-same underlying results. The Streamlit entry point remains outside the
-installable package.
+inputs, call package functions, handle domain-friendly errors, and render or
+export the same underlying result records. The Streamlit entry point remains
+outside the installable package.
 
 ## Evolution rules
 
 New roadmap work should preserve these boundaries:
 
-1. Scenario application belongs in an engine above the domain models, not in
-   `domain/scenarios.py`.
+1. Scenario application belongs in `at1radar.stress` above the domain models,
+   not in `domain/scenarios.py`.
 2. Market and regulatory data arrive through adapters that retain source,
    as-of date, retrieval time, units, and entity basis.
 3. Cash-flow and loss-absorption mechanics remain deterministic before any
@@ -105,13 +117,13 @@ delivery order.
 
 Unit tests in `tests/unit` use fixed dates and deterministic fixtures. They
 cover domain validation, schedule boundary cases, day-count rules, pricing
-reconciliation, loader failures, and CLI behavior. Repository YAML is used by
-end-to-end CLI tests.
+reconciliation, stress attribution reconciliation, evidence-pack replay, loader
+failures, CLI behavior, and Streamlit `AppTest` smoke checks. Repository YAML
+is used by end-to-end CLI and UI tests.
 
-CI currently runs formatting, linting, mypy, and pytest with an 80% package
-coverage floor. Two gaps remain explicit: the Streamlit `AppTest` smoke is not
-yet committed to the suite, and the model has no independent external
-valuation oracle. Both are hardening work in the roadmap.
+CI runs formatting, linting, mypy, and pytest with an 80% package coverage
+floor. One explicit verification gap remains for future milestones: adding an
+independent external valuation oracle for golden reference checks.
 
 ## Related documentation
 

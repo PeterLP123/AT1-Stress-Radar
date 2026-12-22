@@ -1,9 +1,8 @@
-# Placeholder scenario definitions for a future decomposition engine.
-# The current application validates this schema but does not yet apply the shocks.
+# Named stress scenarios applied by the v0.2 stress and attribution engine.
 # Shock conventions:
-#   *_shock_bps        basis points, converted downstream with bps / 10_000
-#   issuer_equity_shock decimal return shock (-0.30 = equity down 30%)
-#   cet1_ratio_shock    decimal additive shock to the CET1 ratio (-0.02 = -2 pts)
+#   *_shock_bps         basis points, converted downstream with bps / 10_000
+#   issuer_equity_shock decimal return shock (-0.30 = equity down 30%; informational in v0.2)
+#   cet1_ratio_shock    decimal additive CET1 shock (-0.02 = -2 pts; informational in v0.2)
 scenarios:
   - name: base_case
     description: No shocks; instrument assumed called at first call date.
