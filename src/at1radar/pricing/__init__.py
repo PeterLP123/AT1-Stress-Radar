@@ -18,6 +18,12 @@ from at1radar.pricing.extension_cliff import (
     solve_yield_to_call,
     value_at_call_horizon,
 )
+from at1radar.pricing.loss_absorption import (
+    LossAbsorptionEvent,
+    LossAbsorptionSpec,
+    LossAbsorptionValuationResult,
+    value_loss_absorption_state,
+)
 from at1radar.pricing.state_pricing import (
     DAYS_PER_YEAR,
     MarketAssumptions,
@@ -34,6 +40,9 @@ __all__ = [
     "CallEconomics",
     "ExtensionLadderResult",
     "HorizonValuation",
+    "LossAbsorptionEvent",
+    "LossAbsorptionSpec",
+    "LossAbsorptionValuationResult",
     "MarketAssumptions",
     "RiskMetrics",
     "SensitivityAxis",
@@ -52,6 +61,7 @@ __all__ = [
     "value_at_call_horizon",
     "value_both_states",
     "value_both_states_from_market",
+    "value_loss_absorption_state",
     "value_state",
     "value_state_from_market",
 ]

@@ -3,8 +3,10 @@
 instrument_id: synthetic-beta
 isin: null
 issuer_id: SYNBANK-BETA
+issuer_lei: 549300SYNBANKBETA002
 issuer_name: Synthetic Bank Beta
 instrument_name: Synthetic Bank Beta 7.250% Perpetual AT1 (first call 2028)
+trigger_entity: Synthetic Bank Beta Group
 currency: EUR
 issue_date: 2021-06-30
 notional: 200000.0
@@ -16,6 +18,7 @@ subsequent_call_frequency_months: 12
 reset_benchmark: EURIBOR_3M
 reset_margin_bps: 512.5
 contractual_cet1_trigger: 0.07
+trigger_basis: consolidated
 loss_absorption_type: equity_conversion
 coupon_discretion: true
 governing_law: Synthetic (modelled on German law)

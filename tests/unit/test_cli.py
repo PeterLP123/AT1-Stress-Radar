@@ -399,3 +399,67 @@ def test_ladder_unknown_instrument_fails(capsys: pytest.CaptureFixture[str]) -> 
     )
     assert exit_code == 1
     assert "unknown instrument" in capsys.readouterr().err
+
+
+def test_capital_and_replay_cli_commands(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    issuers_file = str(REPO_ROOT / "data" / "capital" / "synthetic_issuers.yaml")
+    paths_file = str(REPO_ROOT / "data" / "capital" / "synthetic_stress_paths.yaml")
+    cap_json = tmp_path / "capital_envelope.json"
+    rep_json = tmp_path / "replay_envelope.json"
+
+    exit_cap = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "capital",
+            "--instrument",
+            "synthetic-beta",
+            "--issuers-file",
+            issuers_file,
+            "--export-json",
+            str(cap_json),
+        ]
+    )
+    cap_out = capsys.readouterr().out
+    assert exit_cap == 0
+    assert "Reconciliation: reconciled" in cap_out
+    assert "AT1/T2 shortfall 0.55%" in cap_out
+    assert "fully discretionary" in cap_out
+    assert cap_json.is_file()
+    assert json.loads(cap_json.read_text(encoding="utf-8"))["kind"] == "capital_ladder"
+
+    exit_rep = main(
+        [
+            "--instruments-dir",
+            INSTRUMENTS_DIR,
+            "replay",
+            "--instrument",
+            "synthetic-alpha",
+            "--path",
+            "synthetic_adverse_mda",
+            "--issuers-file",
+            issuers_file,
+            "--stress-paths-file",
+            paths_file,
+            "--valuation-date",
+            "2025-06-30",
+            "--risk-free-rate",
+            "0.03",
+            "--credit-spread",
+            "0.05",
+            "--reset-rate",
+            "0.03",
+            "--export-json",
+            str(rep_json),
+        ]
+    )
+    rep_out = capsys.readouterr().out
+    assert exit_rep == 0
+    assert "Counterfactual supervisory stress scenario only" in rep_out
+    assert "Triggered state: coupon_cancellation" in rep_out
+    assert rep_json.is_file()
+    assert json.loads(rep_json.read_text(encoding="utf-8"))["kind"] == "capital_stress_path_replay"

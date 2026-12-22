@@ -1,0 +1,80 @@
+# Fully synthetic EU bank capital disclosures for research and testing.
+# Not real supervisory disclosures. Ratios are decimals (0.142 = 14.2% of RWA).
+issuers:
+  - identity:
+      issuer_id: SYNBANK-ALPHA
+      issuer_name: Synthetic Bank Alpha
+      issuer_lei: 549300SYNBANKALPHA01
+      parent_lei: null
+      prudential_scope: consolidated
+      trigger_entity: Synthetic Bank Alpha Group
+      trigger_basis: consolidated
+      resolution_entity: Synthetic Bank Alpha Holdings
+      reference_date: 2026-06-30
+    as_of_date: 2026-06-30
+    reported_cet1_ratio: 0.142
+    reported_at1_ratio: 0.021
+    reported_t2_ratio: 0.028
+    requirements:
+      pillar1_cet1: 0.045
+      pillar1_at1_bucket: 0.015
+      pillar1_t2_bucket: 0.020
+      p2r_total: 0.020
+      p2r_cet1_share: 0.5625
+      p2r_at1_share: 0.1875
+      p2r_t2_share: 0.25
+      capital_conservation_buffer: 0.025
+      countercyclical_buffer: 0.0075
+      systemic_buffer: 0.010
+      p2g_guidance: 0.0125
+    available_distributable_items_eur: 1850000000.0
+    provenance:
+      source_name: synthetic issuer capital fixture
+      source_url: null
+      snapshot_sha256: "0000000000000000000000000000000000000000000000000000000000000001"
+      retrieved_at_utc: "2026-06-30T00:00:00Z"
+      reference_date: 2026-06-30
+      transformations:
+        - synthetic_fixture_hand_written
+      revision: "1"
+      is_synthetic: true
+
+  - identity:
+      issuer_id: SYNBANK-BETA
+      issuer_name: Synthetic Bank Beta
+      issuer_lei: 549300SYNBANKBETA002
+      parent_lei: null
+      prudential_scope: consolidated
+      trigger_entity: Synthetic Bank Beta Group
+      trigger_basis: consolidated
+      resolution_entity: Synthetic Bank Beta AG
+      reference_date: 2026-06-30
+    as_of_date: 2026-06-30
+    reported_cet1_ratio: 0.121
+    # Intentionally below the 1.50% + 0.1875*2.40% = 1.95% AT1 bucket to
+    # demonstrate CRD V AT1 shortfall spillover into CET1 MDA requirements.
+    reported_at1_ratio: 0.014
+    reported_t2_ratio: 0.026
+    requirements:
+      pillar1_cet1: 0.045
+      pillar1_at1_bucket: 0.015
+      pillar1_t2_bucket: 0.020
+      p2r_total: 0.024
+      p2r_cet1_share: 0.5625
+      p2r_at1_share: 0.1875
+      p2r_t2_share: 0.25
+      capital_conservation_buffer: 0.025
+      countercyclical_buffer: 0.0075
+      systemic_buffer: 0.0125
+      p2g_guidance: 0.015
+    available_distributable_items_eur: 920000000.0
+    provenance:
+      source_name: synthetic issuer capital fixture
+      source_url: null
+      snapshot_sha256: "0000000000000000000000000000000000000000000000000000000000000002"
+      retrieved_at_utc: "2026-06-30T00:00:00Z"
+      reference_date: 2026-06-30
+      transformations:
+        - synthetic_fixture_hand_written
+      revision: "1"
+      is_synthetic: true

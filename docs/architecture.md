@@ -34,45 +34,46 @@ Arrows point from a consumer to the package it depends on:
 ```text
 data ------------------------> domain
 cashflows -------------------> domain
-pricing ---------------------> domain, cashflows
+pricing ---------------------> domain, cashflows, envelope
+capital ---------------------> domain, pricing, envelope
 stress ----------------------> domain, pricing
-cli -------------------------> domain, data, pricing, stress
-app/streamlit_app.py --------> domain, data, pricing, stress
+cli -------------------------> domain, data, pricing, stress, capital
+app/streamlit_app.py --------> domain, data, pricing, stress, capital
 ```
 
 Dependencies remain one-way. In particular, domain models never import file
-loaders, pricing code, stress code, or the user interfaces.
+loaders, pricing code, capital code, stress code, or the user interfaces.
 
 ### `at1radar.domain`
 
 Frozen Pydantic models and controlled vocabularies only.
 
 - `instruments.py` defines `AT1Instrument`, currency, coupon frequency,
-  day-count, and loss-absorption types.
-- `scenarios.py` defines `Scenario` and `CallState`. `CallState` lives here
-  because cash-flow valuation and scenario stress logic both need it.
-
-This layer validates structural and contractual invariants, including finite
-numbers, call dates aligned to the issue-anchored coupon schedule, and
-subsequent call frequencies compatible with coupon periods.
+  day-count, loss-absorption types, `TriggerBasis`, and the real-instrument
+  provenance gate.
+- `scenarios.py` defines `Scenario` and `CallState`.
+- `capital.py` defines `EntityIdentity`, `DataProvenance`, `CapitalRequirements`,
+  `IssuerState`, `CapitalStressPoint`, and `CapitalStressPath`.
 
 ### `at1radar.data`
 
-YAML ingestion and validation. The loaders turn missing files, unreadable
-content, malformed YAML, duplicate identifiers, and schema failures into
-path-aware `InstrumentLoadError` or `ScenarioLoadError` messages. They never
-silently fill missing required fields.
+YAML ingestion, immutable raw snapshot storage, and official-format adapters:
+
+- `instrument_loader.py`, `scenario_loader.py`, and `capital_loader.py` turn
+  missing files, malformed YAML, duplicate identifiers, and schema failures
+  into path-aware domain errors without silently defaulting missing fields.
+- `snapshots.py` provides `SnapshotStore` (immutable SHA-256 raw blob storage
+  with revision directories and integrity checks) and CSV adapters for EBA
+  Pillar 3 KM1 disclosures, ECB bank-specific SREP P2R tables, and EBA
+  counterfactual stress-test trajectories.
 
 ### `at1radar.cashflows`
 
-Pure schedule generation. An instrument, valuation date, terminal call date,
-and assumed reset benchmark produce a pandas DataFrame of contractual cash
-flows. The module owns calendar-month stepping and the simplified accrual
-conventions.
+Pure schedule generation and accrued-interest calculation.
 
 ### `at1radar.pricing`
 
-Deterministic valuation and extension-cliff analytics, with no file or UI concerns:
+Deterministic valuation, extension-cliff analytics, and loss-absorption states:
 
 - `state_pricing.py` values the two deterministic first-call states under flat
   (`r`) or decomposed (`MarketAssumptions`, `r_f + s`) discounting.
@@ -81,6 +82,20 @@ Deterministic valuation and extension-cliff analytics, with no file or UI concer
   solves break-even reset and refinancing-spread thresholds, computes central-difference
   Greeks (`DV01`, `CS01`, `Reset-DV01`, `Net Rate DV01`, `Yield-to-Call`), and
   evaluates 2D sensitivity surfaces.
+- `loss_absorption.py` values deterministic `coupon_cancellation`,
+  `temporary_write_down`, `permanent_write_down`, and `equity_conversion` states.
+
+### `at1radar.capital`
+
+Contract-to-capital reconciliation, CRD V MDA stacks, and counterfactual replay:
+
+- `mda.py` calculates the binding CET1 MDA trigger (including Pillar 1 + P2R
+  AT1/T2 shortfall spillover into CET1), blocks incomplete inputs or mismatched
+  consolidation scopes, keeps Pillar 2 Guidance non-binding, and always exposes
+  contractual coupon discretion.
+- `path_replay.py` maps counterfactual bank capital trajectories into MDA or
+  contractual loss-absorption states without double-counting embedded
+  management actions.
 
 ### `at1radar.envelope`
 

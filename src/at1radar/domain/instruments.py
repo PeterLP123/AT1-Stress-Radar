@@ -97,8 +97,18 @@ class AT1Instrument(BaseModel):
         description="ISIN; required for non-synthetic instruments, optional for synthetic.",
     )
     issuer_id: str = Field(min_length=1)
+    issuer_lei: str | None = Field(
+        default=None,
+        pattern=r"^[A-Z0-9]{18}[0-9]{2}$",
+        description="Optional 20-character ISO 17442 LEI of the issuer for entity reconciliation.",
+    )
     issuer_name: str = Field(min_length=1)
     instrument_name: str = Field(min_length=1)
+    trigger_entity: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional legal/prudential entity referenced by the contractual CET1 trigger.",
+    )
     currency: Currency
     issue_date: date
     notional: float = Field(gt=0, description="Face amount in instrument currency.")
